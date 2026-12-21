@@ -46,6 +46,7 @@
 #define U60_DEFAULT_LEASE_SEC		150
 #define U60_MAX_LEASE_SEC		240
 #define U60_TLMM_GPIOCHIP_LABEL		"f000000.pinctrl"
+#define U60_TLMM_GPIOCHIP_LABEL_ALT	"f100000.pinctrl"
 #define U60_RESET_KEY_GPIO		93
 #define U60_RESET_BOOT_WINDOW_SEC	8
 
@@ -347,6 +348,8 @@ static int u60_read_reset_key_raw(void)
 	int val;
 
 	gdev = gpio_device_find_by_label(U60_TLMM_GPIOCHIP_LABEL);
+	if (!gdev)
+		gdev = gpio_device_find_by_label(U60_TLMM_GPIOCHIP_LABEL_ALT);
 	if (!gdev)
 		return -ENODEV;
 
