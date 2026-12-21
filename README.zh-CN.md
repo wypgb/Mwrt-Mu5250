@@ -75,6 +75,9 @@ sudo apt install -y build-essential clang lld llvm flex bison gawk gettext \
   python3-setuptools libncurses-dev libssl-dev zlib1g-dev swig golang-go
 ```
 
+NAS crypto bridge 需要 Rust `1.88+` 和 `rustup`；构建脚本会在缺少时自动安装
+`aarch64-unknown-linux-musl` target。
+
 克隆本源码仓库：
 
 ```bash

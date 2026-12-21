@@ -353,9 +353,10 @@ OPENWRT_DIR="$OPENWRT_DIR" FT_DIR="$FT_DIR" bash "$REPO_ROOT/native-screen/build
     "$OUT_BIN_DIR/libu60_stock_hook.so"
 
 # ------------------------------------------------------------------------------
-# Step 4: Cross-Compile Static qrtr / rmtfs & Package 3GPP pycrate Runtime
+# Step 4: Build NAS crypto bridge and package 3GPP pycrate Runtime
 # ------------------------------------------------------------------------------
-echo "==> [4/6] Cross-compiling static qrtr/rmtfs & packaging 3GPP pycrate runtime..."
+echo "==> [4/6] Building NAS crypto bridge & packaging 3GPP pycrate runtime..."
+OPENWRT_DIR="$OPENWRT_DIR" OUT_BIN_DIR="$OUT_BIN_DIR" bash "$REPO_ROOT/scripts/build-nas-crypto.sh"
 QRTR_SRC="$WORK_DIR/linux-msm-qrtr"
 RMTFS_SRC="$WORK_DIR/linux-msm-rmtfs"
 [ -d "$QRTR_SRC/.git" ]  || git clone --depth 1 https://github.com/linux-msm/qrtr.git  "$QRTR_SRC"

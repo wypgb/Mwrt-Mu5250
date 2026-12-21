@@ -1,0 +1,17 @@
+[package]
+name = "u60-nas-crypto"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "u60_nas_crypto"
+crate-type = ["cdylib"]
+
+[dependencies]
+oxirush-security = { git = "https://github.com/linouxis9/oxirush-security", rev = "ee883729266ed26393ed3868e73a8c5205c63f95", default-features = false }
+aes = "0.9.2"
+zeroize = "1.9"
+
+[patch.crates-io]
+oxirush-utils = { git = "https://github.com/linouxis9/oxirush-utils", rev = "5b4e27f1091c02afafb79b9b24787a5784d41862" }

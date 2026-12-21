@@ -35,6 +35,7 @@ CUSTOM_BIN_MAP = {
     "usr/libexec/u60-smtp-send": BIN_DIR / "u60-smtp-send",
     "usr/bin/unshare": BIN_DIR / "unshare",
     "usr/bin/nsmount": BIN_DIR / "u60-nsmount",
+    "usr/lib/u60-signaling/libu60_nas_crypto.so": BIN_DIR / "libu60_nas_crypto.so",
 }
 
 OPTIONAL_BIN_MAP = {

@@ -75,6 +75,9 @@ sudo apt install -y build-essential clang lld llvm flex bison gawk gettext \
   python3-setuptools libncurses-dev libssl-dev zlib1g-dev swig golang-go
 ```
 
+The NAS crypto bridge requires Rust `1.88+` and `rustup`; the build script installs
+its `aarch64-unknown-linux-musl` target when it is missing.
+
 Clone the repository:
 
 ```bash
