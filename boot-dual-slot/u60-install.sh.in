@@ -121,7 +121,7 @@ install_rc_common_both_slots() {
 	# 1. 当前活动宿主 /etc (当原厂运行在 _a 时直接生效)
 	if [ -f "${HOST_ROOT}/etc/rc.common" ] && [ ! -f "${HOST_ROOT}/etc/rc.common.stock" ]; then
 		if ! grep -q "decide-boot.sh" "${HOST_ROOT}/etc/rc.common" 2>/dev/null; then
-			cp -pf "${HOST_ROOT}/etc/rc.common" "${HOST_ROOT}/etc/rc.common.stock" 2>/dev/null || :
+			cp -pf "${HOST_ROOT}/etc/rc.common" "${HOST_ROOT}/etc/rc.common.stock" || die "备份原厂 /etc/rc.common 失败，中止以保护原厂引导。"
 		fi
 	fi
 	if [ -w "${HOST_ROOT}/etc" ] && [ "$IN_MWRT" = "0" ]; then
@@ -197,13 +197,16 @@ if [ "$DO_UNINSTALL" = "1" ]; then
 		if "$PATCHER" restore-slot-a "$STATE_DIR/stock-boot-a-orig.img.gz" /dev/mmcblk0p42 >/dev/null 2>&1; then
 			ok "A 槽 boot_a 出厂镜像恢复与 SHA256 回读校验通过。"
 		else
-			warn "boot_a 还原返回异常，保持当前签名镜像不变。"
+			die "boot_a 还原失败（分区可能已半写）！已中止卸载：不切槽、不重启。请手动还原 boot_a 后重试。"
 		fi
 	fi
 	if [ -n "$PATCHER" ] && [ -s "$STATE_DIR/stock-boot-b-orig.img.gz" ] && [ "$IN_MWRT" = "0" ]; then
 		info "正在校验并还原 B 槽原始出厂 boot_b 分区..."
-		"$PATCHER" restore-slot-a "$STATE_DIR/stock-boot-b-orig.img.gz" /dev/mmcblk0p43 >/dev/null 2>&1 && \
-			ok "B 槽 boot_b 出厂镜像恢复与 SHA256 回读校验通过。" || :
+		if "$PATCHER" restore-slot-a "$STATE_DIR/stock-boot-b-orig.img.gz" /dev/mmcblk0p43 >/dev/null 2>&1; then
+			ok "B 槽 boot_b 出厂镜像恢复与 SHA256 回读校验通过。"
+		else
+			warn "boot_b 还原失败，B 槽可能仍为 Mwrt 内核（A 槽已还原，切回原厂不受影响）。"
+		fi
 	fi
 
 	for _qd in "$CUSTOM_BASE/current/usr/libexec/u60-qmi-diag" "/usr/libexec/u60-qmi-diag"; do
@@ -224,12 +227,16 @@ if [ "$DO_UNINSTALL" = "1" ]; then
 	restore_rc_common_both_slots
 	ok "已恢复原厂 /etc/rc.common 引导配置。"
 
+	_slot_switched=0
 	if [ -x "$CUSTOM_BASE/bin/u60-bootctl" ]; then
-		"$CUSTOM_BASE/bin/u60-bootctl" stock >/dev/null 2>&1 || :
+		if "$CUSTOM_BASE/bin/u60-bootctl" stock >/dev/null 2>&1; then _slot_switched=1; fi
 	elif [ -x "${HOST_ROOT}/sbin/abctl" ]; then
 		chown 0:6 /dev/mmcblk0 /dev/mmcblk0p46 2>/dev/null || :
 		chmod 0660 /dev/mmcblk0 /dev/mmcblk0p46 2>/dev/null || :
-		run_stock_bin "${HOST_ROOT}/sbin/abctl" --set_active 0 >/dev/null 2>&1 || :
+		if run_stock_bin "${HOST_ROOT}/sbin/abctl" --set_active 0 >/dev/null 2>&1; then _slot_switched=1; fi
+	fi
+	if [ "$_slot_switched" != "1" ]; then
+		die "切换活动槽到 A 失败！已中止：不重启。请手动执行 u60-bootctl stock 或 abctl --set_active 0 后再重启。"
 	fi
 
 	if [ "$PURGE_DATA" = "1" ]; then
@@ -242,7 +249,11 @@ if [ "$DO_UNINSTALL" = "1" ]; then
 	fi
 
 	sync
-	ok "卸载完成！下次启动将进入 A 槽纯净中兴原厂固件。"
+	if [ "$IN_MWRT" = "1" ]; then
+		warn "注意：本次在 Mwrt 系统内执行，boot_b 未还原（仍为 Mwrt 内核）、/data/openwrt-custom 未删除。"
+		warn "重启进入 A 槽原厂后，可再次执行 --uninstall --purge 完成彻底清理。"
+	fi
+	ok "卸载完成！下次启动将进入 A 槽中兴原厂固件。"
 	if [ "$AUTO_REBOOT" = "1" ]; then
 		info "3 秒后自动重启回到原厂系统..."
 		sleep 3
@@ -274,6 +285,23 @@ fi
 
 for _bdev in /dev/mmcblk0p42 /dev/mmcblk0p43 /dev/mmcblk0p46 /dev/mmcblk0p59 /dev/mmcblk0p64 /dev/mmcblk0p68; do
 	[ -b "$_bdev" ] || die "关键 eMMC 分区节点缺失: $_bdev"
+done
+for _bn_name in boot_a boot_b system_a; do
+	case "$_bn_name" in
+		boot_a) _bn_dev=/dev/mmcblk0p42 ;;
+		boot_b) _bn_dev=/dev/mmcblk0p43 ;;
+		system_a) _bn_dev=/dev/mmcblk0p59 ;;
+	esac
+	for _bn_base in /dev/block/bootdevice/by-name /dev/block/by-name; do
+		_bn="$_bn_base/$_bn_name"
+		if [ -e "$_bn" ]; then
+			_bn_real="$(readlink -f "$_bn" 2>/dev/null || :)"
+			if [ -n "$_bn_real" ] && [ "$_bn_real" != "$_bn_dev" ]; then
+				die "分区表不匹配：$_bn -> $_bn_real（期望 $_bn_dev），中止以保护分区。"
+			fi
+			break
+		fi
+	done
 done
 [ -x "${HOST_ROOT}/sbin/abctl" ] || die "缺少高通 A/B 槽位控制程序 ${HOST_ROOT}/sbin/abctl"
 [ -x "$STOCK_LOADER" ] || die "缺少原厂运行库加载器 $STOCK_LOADER"
@@ -428,17 +456,42 @@ case "$PATCH_A_OUT" in
 	*'"ok":true'*)
 		ok "A 槽原厂内核 GPIO93 -> Fastboot 硬件防砖就绪 ($PATCH_A_OUT)。"
 		;;
-	*)
+	*'"skipped":true'*|*'signature mismatch; skipped'*)
 		warn "A 槽原厂内核结构特殊未做修改 ($PATCH_A_OUT)，保持原厂签名不变；B 槽仍内置完整 GPIO93 Fastboot 防砖。"
+		;;
+	*'write/verify boot_a failed'*)
+		warn "boot_a 写入/回读校验失败，分区可能已半写，立即用原厂备份还原..."
+		if "$CUSTOM_BASE/bin/u60-slot-a-fastboot-patch" restore-slot-a "$STATE_DIR/stock-boot-a-orig.img.gz" /dev/mmcblk0p42 >/dev/null 2>&1; then
+			ok "boot_a 已还原为原厂镜像并通过回读校验，继续安装（A 槽防砖本次未注入）。"
+		else
+			die "boot_a 写失败且自动还原失败！禁止切槽/重启。请手动执行: u60-slot-a-fastboot-patch restore-slot-a $STATE_DIR/stock-boot-a-orig.img.gz /dev/mmcblk0p42，或用 fastboot 刷回原厂 boot_a 后再试。"
+		fi
+		;;
+	*'failed to save boot_a backup'*)
+		die "无法保存 boot_a 原厂备份 ($PATCH_A_OUT)，为保障可卸载性中止安装。"
+		;;
+	*)
+		warn "A 槽防砖注入未执行 ($PATCH_A_OUT)，boot_a 保持原厂签名不变；B 槽仍内置完整 GPIO93 Fastboot 防砖。"
 		;;
 esac
 
 # 若 B 槽当前仍为原厂 5.15 内核且未备份，保留一份压缩备份供 --uninstall 恢复
 if [ ! -s "$STATE_DIR/stock-boot-b-orig.img.gz" ] && [ "$IN_MWRT" = "0" ]; then
-	if ! dd if=/dev/mmcblk0p43 bs=4096 count=2048 2>/dev/null | grep -qa "7\.3\.9-u60pro"; then
-		info "正在备份 B 槽原始 boot_b 镜像至 $STATE_DIR/stock-boot-b-orig.img.gz..."
-		dd if=/dev/mmcblk0p43 bs=1048576 count=56 2>/dev/null | gzip -1 -c > "$STATE_DIR/stock-boot-b-orig.img.gz.tmp" && \
-			mv -f "$STATE_DIR/stock-boot-b-orig.img.gz.tmp" "$STATE_DIR/stock-boot-b-orig.img.gz" || rm -f "$STATE_DIR/stock-boot-b-orig.img.gz.tmp"
+	_bsz="$(blockdev --getsize64 /dev/mmcblk0p43 2>/dev/null || echo 58720256)"
+	case "$_bsz" in ''|*[!0-9]*) _bsz=58720256 ;; esac
+	_bcnt=$(( (_bsz + 1048575) / 1048576 ))
+	if dd if=/dev/mmcblk0p43 bs=1048576 count="$_bcnt" 2>/dev/null | grep -qa "7\.3\.9-u60pro"; then
+		warn "boot_b 已是 Mwrt 内核且无原厂备份记录：跳过备份（--uninstall 将无法还原 boot_b，A 槽不受影响）。"
+	else
+		info "正在备份 B 槽原始 boot_b 镜像至 $STATE_DIR/stock-boot-b-orig.img.gz（首次写入前强制备份）..."
+		_braw="$STATE_DIR/stock-boot-b-orig.img.raw.tmp"
+		dd if=/dev/mmcblk0p43 bs=1048576 count="$_bcnt" 2>/dev/null > "$_braw" || { rm -f "$_braw"; die "boot_b 原厂备份读取失败，中止刷入。"; }
+		[ -s "$_braw" ] || { rm -f "$_braw"; die "boot_b 原厂备份为空，中止刷入。"; }
+		sha256sum "$_braw" > "$STATE_DIR/stock-boot-b-orig.sha256" 2>/dev/null || :
+		gzip -1 -c "$_braw" > "$STATE_DIR/stock-boot-b-orig.img.gz.tmp" && gzip -t "$STATE_DIR/stock-boot-b-orig.img.gz.tmp" && \
+			mv -f "$STATE_DIR/stock-boot-b-orig.img.gz.tmp" "$STATE_DIR/stock-boot-b-orig.img.gz" || { rm -f "$_braw" "$STATE_DIR/stock-boot-b-orig.img.gz.tmp"; die "boot_b 原厂备份压缩/校验失败，中止刷入。"; }
+		rm -f "$_braw"
+		ok "boot_b 原厂备份完成（sha256 已记录）。"
 	fi
 fi
 
@@ -517,10 +570,10 @@ else
 	chroot "$NEW_ROOT" /sbin/uci set u60_wifi.radio_6g.key="$ST_KEY_5G"
 	chroot "$NEW_ROOT" /sbin/uci commit u60_wifi
 
-	awk -v mac="$MAC_2G" '
+	awk -v mac="$MAC_2G" -v q="'" '
 		/^config / { in_br = 0 }
-		/^[[:space:]]*option name '\''br-lan'\''/ { in_br = 1 }
-		in_br && /^[[:space:]]*option macaddr / { sub(/option macaddr '\''[^'\'']*'\''/, "option macaddr \x27" mac "\x27") }
+		index($0, "option name " q "br-lan" q) { in_br = 1 }
+		in_br && /^[[:space:]]*option macaddr / { sub(/option macaddr.*/, "option macaddr " q mac q) }
 		{ print }
 	' "$NEW_ROOT/etc/config/network" > "$NEW_ROOT/etc/config/network.tmp" && \
 		mv "$NEW_ROOT/etc/config/network.tmp" "$NEW_ROOT/etc/config/network"
@@ -566,20 +619,36 @@ mkdir -p "$NEW_ROOT/etc/dropbear"
 if [ -s "$STATE_DIR/dropbear_ed25519_host_key" ]; then
 	cp -pf "$STATE_DIR/dropbear_ed25519_host_key" "$NEW_ROOT/etc/dropbear/dropbear_ed25519_host_key"
 elif [ ! -s "$NEW_ROOT/etc/dropbear/dropbear_ed25519_host_key" ]; then
-	chroot "$NEW_ROOT" /usr/bin/dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1
+	chroot "$NEW_ROOT" /usr/bin/dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1 || \
+		warn "dropbearkey 生成主机密钥失败（不影响本次安装，dropbear 首次启动会自行生成）。"
 fi
-chmod 0600 "$NEW_ROOT/etc/dropbear/dropbear_ed25519_host_key"
-cp -pf "$NEW_ROOT/etc/dropbear/dropbear_ed25519_host_key" "$STATE_DIR/dropbear_ed25519_host_key"
-chmod 0600 "$STATE_DIR/dropbear_ed25519_host_key"
+if [ -s "$NEW_ROOT/etc/dropbear/dropbear_ed25519_host_key" ]; then
+	chmod 0600 "$NEW_ROOT/etc/dropbear/dropbear_ed25519_host_key"
+	cp -pf "$NEW_ROOT/etc/dropbear/dropbear_ed25519_host_key" "$STATE_DIR/dropbear_ed25519_host_key"
+	chmod 0600 "$STATE_DIR/dropbear_ed25519_host_key"
+fi
 
 # 原子切换 /data/openwrt-custom/current 并清空旧 mainline-overlay 覆盖层以避免陈旧文件遮蔽
 rm -rf "${VER_DIR}.old"
+_prev_rootfs=""
 if [ -d "$VER_DIR" ] && ! { [ "$IN_MWRT" = "1" ] && [ / -ef "$VER_DIR" ] 2>/dev/null; }; then
-	mv "$VER_DIR" "${VER_DIR}.old"
+	if [ -e "${VER_DIR}.prev" ]; then
+		rm -rf "$VER_DIR"
+	else
+		mv "$VER_DIR" "${VER_DIR}.prev"
+	fi
+	_prev_rootfs="${VER_DIR}.prev"
 fi
 mv "$NEW_ROOT" "$VER_DIR"
 ln -sfn "$VER_DIR" "$CUSTOM_BASE/current"
-rm -rf "${VER_DIR}.old" "$STAGE_DIR"
+if [ -n "$_prev_rootfs" ] && [ -x "$_prev_rootfs/sbin/procd" ]; then
+	echo "$_prev_rootfs" > "$STATE_DIR/previous_rootfs"
+	touch "$STATE_DIR/rollback_on_fail"
+	info "已记录回退 rootfs: $_prev_rootfs（升级后首次启动失败将自动回滚，健康启动后自动解除）"
+else
+	rm -f "$STATE_DIR/rollback_on_fail"
+fi
+rm -rf "$STAGE_DIR"
 if [ "$IN_MWRT" = "0" ]; then
 	rm -rf "$CUSTOM_BASE/mainline-overlay"
 	mkdir -p "$CUSTOM_BASE/mainline-overlay"

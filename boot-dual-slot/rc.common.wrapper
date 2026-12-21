@@ -25,7 +25,7 @@ if [ "${U60_STOCK_FALLBACK:-0}" != "1" ] && [ "${2:-}" = "boot" ] && [ -d /data/
 			S50qwesd.init|qwesd.init)
 				;;
 			S98postboot.init|postboot.init)
-				. /etc/rc.common.stock
+				[ -f /etc/rc.common.stock ] && . /etc/rc.common.stock
 				if [ -x /data/openwrt-custom/boot/launch-custom.sh ]; then
 					[ -f /data/openwrt-custom/state/boot.log ] && mv -f /data/openwrt-custom/state/boot.log /data/openwrt-custom/state/boot.prev.log 2>/dev/null || :
 					nohup /data/openwrt-custom/boot/launch-custom.sh >/data/openwrt-custom/state/boot.log 2>&1 </dev/null &
@@ -40,4 +40,9 @@ if [ "${U60_STOCK_FALLBACK:-0}" != "1" ] && [ "${2:-}" = "boot" ] && [ -d /data/
 	fi
 fi
 
-. /etc/rc.common.stock
+if [ -f /etc/rc.common.stock ]; then
+	. /etc/rc.common.stock
+else
+	echo "u60-wrapper: /etc/rc.common.stock missing! stock init logic unavailable" > /dev/kmsg 2>/dev/null || :
+	exit 1
+fi
