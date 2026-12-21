@@ -44,3 +44,32 @@
 5. fix(build): L1 + L2 + L3 + L4（build_kernel, mk_bootimg, package, build-from-source）
 6. fix(overlay): L5（u60-ram-keepalive.sh）
 7. docs: FIXES.md
+
+
+## 第二轮修复（2026-12-21，commit 4a2835e）
+
+自查首轮 7 个 commit：无回归（H1-H4 / M1-M4 / M6 / M7 / L1-L8 逻辑复核通过；续行符与 printf 转义已在首轮自查中修正并复验）。审查首轮未覆盖文件后新增修复：
+
+| 编号 | 文件 | 问题 | 修复 |
+|------|------|------|------|
+| N1 | scripts/extract-stock-firmware.sh | `set -euo pipefail` 下 `find … \| head -n 1`：head 提前退出使 find 收 SIGPIPE（退出 141），pipefail 传播致脚本偶发中止 | 改 `find … -print -quit`（编译机 GNU find），无管道无 SIGPIPE |
+| N2 | native-screen/build.sh | 同型隐患：`ls -d … \| head -n 1` 取工具链/目标目录 | 改 glob 数组 `_tc=(…)` / `_tgt=(…)` 取首元素，去掉管道 |
+
+mk_ath12k_board2.py 全文复核：ELF/regdb magic 断言 + 内核精确 API-2 解析器往返校验（BDF 与 REGDB 双名匹配）齐全，未见缺陷。tests/ 为测试代码，不影响固件产物，未改。kernel core patch（5457 行）体量大，本轮未逐行审。
+
+## 修复日志（按轮次）
+
+- **第一轮** 2026-12-21 09:55（本地提交）/ 10:31（推送 fork）：7 commit
+  - c3c852c fix(boot) — H1 + L6
+  - 115a4ed fix(initramfs) — H2 + H3 + M3 解除
+  - e9e35a2 fix(installer) — H4 + M2 + M3 武装 + M4 + M6 + M7 + L7 + L8
+  - 0a8cfae fix(failsafe) — M1 防御
+  - e47fa5a fix(build) — L1 + L2 + L3 + L4
+  - 1b8cffb fix(overlay) — L5
+  - 030ae51 docs — FIXES.md
+  - 验证：sh -n / bash -n / py_compile 全过；cherry-pick 无冲突；push 70ef314..030ae51；远端核验 commits 列表 / decide-boot.sh:229 gpio-?93 / FIXES.md 通过。
+- **第二轮** 2026-12-21 10:4x：1 commit
+  - 4a2835e fix(scripts) — N1 + N2
+  - 验证：bash -n 两脚本通过；push 030ae51..4a2835e；远端核验 extract 脚本 print -quit / build.sh _tc=( 落位。
+- **授权**：GitHub 设备码（账号 wypgb），token 已存入 gh keyring（gh auth status ✓ Logged in），后续 gh / git 可直接使用。
+- **边界**：未编译固件、未刷机、未动设备与上游。M5（A 槽防砖阈值）、M1 真实 TLMM label、M6 在原厂 BusyBox 的 awk/read -t 行为、H2/H3 看门狗实际表现仍需真机回归。
