@@ -73,3 +73,23 @@ mk_ath12k_board2.py 全文复核：ELF/regdb magic 断言 + 内核精确 API-2 �
   - 验证：bash -n 两脚本通过；push 030ae51..4a2835e；远端核验 extract 脚本 print -quit / build.sh _tc=( 落位。
 - **授权**：GitHub 设备码（账号 wypgb），token 已存入 gh keyring（gh auth status ✓ Logged in），后续 gh / git 可直接使用。
 - **边界**：未编译固件、未刷机、未动设备与上游。M5（A 槽防砖阈值）、M1 真实 TLMM label、M6 在原厂 BusyBox 的 awk/read -t 行为、H2/H3 看门狗实际表现仍需真机回归。
+
+
+## 第三轮：待核项实证定性（2026-12-21，commit 92e9753 + 日志）
+
+用本机 stock boot_a 备份（D:/mu5250/backup-original/boot_a.img.gz，sha256 2cc76da7…）与上游 DTS 对剩余"待核"项逐一定性：
+
+| 编号 | 结论 | 实证 |
+|------|------|------|
+| M5 | **非缺陷**（本机 stock boot_a 上注入正常进行） | 解析 Android boot img（header v2，kernel_size 51,917,312，page 4096）→ arm64 Image：code0=0xfa405a4d（EFI "MZ" 魔数，不可动），code1=0x147fffff 为 B 指令 → target_off=0x2000000 ≫ 阈值 0x11000；stub_off=0x1fff000 处 4KB cave 全零；按 C 逻辑扫描 R_AARCH64_RELATIVE(0x403) 重定位图案 0 命中 ⇒ patch_slot_a_buffer 返回 0（注入进行），不会恒跳过。审查时担心的"vanilla 5.15 primary_entry 紧贴头部"不适用于本 ZTE 内核布局（primary_entry 在 0x2000000）。 |
+| M1 | **原代码正确**，撤销首轮投机性回退 | 上游 sdx75.dtsi：`tlmm: pinctrl@f000000 { reg = <0x0 0x0f000000 0x0 0x400000>; }` ⇒ gpiochip label `f000000.pinctrl` 正确。首轮加的 `f100000.pinctrl` 回退基于对 qpic 显示注释的误读，是死代码，已删除并加注释标明上游依据（commit 92e9753）。 |
+| M6 read -t | **安全，无需改** | 安装器密码提示 `read -r -t 12 _in_pw < /dev/tty 2>/dev/null`：若 BusyBox 未编译 read 超时支持，read 立即报错（非法选项）→ _in_pw 空 → `ADMIN_PASS="${_in_pw:-admin}"` 落回文档默认 admin；不会挂起、不会失败。awk \x27 部分已在首轮 M6 修复。 |
+
+**保留待核（不盲改）**：qcom_qpic_display.c:62 注释把 TLMM 基址写成 0x0f100000（与上游 dtsi 0x0f000000 不一致），其 EBI2_BOOT_SELECT 绝对地址 0x0f198028 落在 TLMM reg 范围内，但正确偏移需 qcom pinctrl 驱动/TRM 佐证，无权威依据前保留原值、仅标注释疑点。H2/H3 看门狗代码已修，实际运行时回归需刷入主线固件才能验证（未经确认不刷机）。
+
+## 修复日志（第三轮）
+
+- 92e9753 fix(failsafe) — M1 撤销投机回退、恢复并注释确认正确的 f000000.pinctrl
+- 日志 commit — 本节
+- 验证：boot_a 实证解析（M5 注入进行）、上游 dtsi 核对（M1）、安装器代码分析（M6）；failsafe.c 改回单 label 后结构复核通过。
+- 边界：未编译、未刷机、未动设备与上游。
