@@ -52,6 +52,11 @@ if [ ! -d "$LINUX_SRC/arch/arm64" ]; then
             -o "$KTAR.part" \
             "https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-$LINUX_VER.tar.xz"
         mv -f "$KTAR.part" "$KTAR"
+        if [ -f "$KTAR.sha256" ]; then
+            (cd "$DL_DIR" && sha256sum -c "$(basename "$KTAR").sha256") || { echo "ERROR: kernel tarball sha256 mismatch" >&2; exit 1; }
+        else
+            echo "WARN: no $KTAR.sha256 sidecar found; kernel tarball integrity NOT verified."
+        fi
     fi
     echo "==> Extracting Linux $LINUX_VER into $LINUX_SRC ..."
     mkdir -p "$LINUX_SRC"
@@ -59,9 +64,17 @@ if [ ! -d "$LINUX_SRC/arch/arm64" ]; then
 fi
 
 # 3. Apply unified core kernel patch + install U60 Pro (MU5250) standalone drivers & DTS
-if ! grep -q "U60_GUNYAH_EARLY_WDT" "$LINUX_SRC/arch/arm64/kernel/head.S" 2>/dev/null; then
+if [ ! -f "$LINUX_SRC/.u60-core-patch-applied" ]; then
     echo "==> Applying linux-7.3.9-u60pro-core.patch to $LINUX_SRC ..."
-    patch -d "$LINUX_SRC" -p1 < "$KDIR/patches/linux-7.3.9-u60pro-core.patch"
+    if patch -d "$LINUX_SRC" -p1 --dry-run < "$KDIR/patches/linux-7.3.9-u60pro-core.patch" >/dev/null 2>&1; then
+        patch -d "$LINUX_SRC" -p1 < "$KDIR/patches/linux-7.3.9-u60pro-core.patch" || { echo "ERROR: core kernel patch failed" >&2; exit 1; }
+        touch "$LINUX_SRC/.u60-core-patch-applied"
+    elif grep -q "U60_GUNYAH_EARLY_WDT" "$LINUX_SRC/arch/arm64/kernel/head.S" 2>/dev/null; then
+        touch "$LINUX_SRC/.u60-core-patch-applied"
+    else
+        echo "ERROR: core kernel patch does not apply and tree is not patched" >&2
+        exit 1
+    fi
 fi
 
 cp -f "$KDIR/sdx75-zte-mu5250.dts"       "$LINUX_SRC/arch/arm64/boot/dts/qcom/sdx75-zte-mu5250.dts"

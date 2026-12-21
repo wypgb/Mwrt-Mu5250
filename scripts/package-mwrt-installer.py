@@ -13,6 +13,7 @@ import io
 import os
 import pathlib
 import stat
+import sys
 import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -143,9 +144,12 @@ def main() -> None:
                             if rel == "www/luci-static/argon/css/cascade.css":
                                 data = b"\n".join(ln for ln in data.splitlines() if b"services-" not in ln) + b"\n"
                             ti.size = len(data)
+                            if m.mode & 0o7000:
+                                print(f"WARN: stripping setuid/setgid/sticky bits from {rel}: {oct(m.mode)}", file=sys.stderr)
                             ti.mode = m.mode & 0o777
                             tf.addfile(ti, io.BytesIO(data))
                         else:
+                            print(f"WARN: skipping special tar entry (hardlink/device/etc): {m.name} type={m.type!r}", file=sys.stderr)
                             continue
                         emitted.add(arc)
 

@@ -11,6 +11,7 @@ import hashlib
 import pathlib
 import struct
 import subprocess
+import tempfile
 
 KEY_DEFAULT = str(pathlib.Path(__file__).resolve().parent / "keys" / "vble-qti.key")
 PKCS1_SHA256_PREFIX = bytes.fromhex("3031300d060960864801650304020105000420")
@@ -30,13 +31,17 @@ def rsa_sign_avble_sha256(body: bytes, key_path: str) -> bytes:
         ["openssl", "rsa", "-in", key_path, "-pubout"],
         stderr=subprocess.DEVNULL,
     )
-    pub_tmp = pathlib.Path("/tmp/vble-qti-verify-pub.pem")
-    pub_tmp.write_bytes(pub_pem)
-    recovered = subprocess.check_output(
-        ["openssl", "rsautl", "-verify", "-pubin", "-inkey", str(pub_tmp), "-pkcs"],
-        input=sig,
-        stderr=subprocess.DEVNULL,
-    )
+    with tempfile.NamedTemporaryFile(suffix=".pem", delete=False) as _pf:
+        _pf.write(pub_pem)
+        pub_tmp = pathlib.Path(_pf.name)
+    try:
+        recovered = subprocess.check_output(
+            ["openssl", "rsautl", "-verify", "-pubin", "-inkey", str(pub_tmp), "-pkcs"],
+            input=sig,
+            stderr=subprocess.DEVNULL,
+        )
+    finally:
+        pub_tmp.unlink(missing_ok=True)
     if recovered != PKCS1_SHA256_PREFIX + digest:
         raise RuntimeError("RSA signature verification failed!")
     return sig

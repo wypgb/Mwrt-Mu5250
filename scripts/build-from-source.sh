@@ -261,16 +261,20 @@ fi
 LPAC_VER="2.3.0"
 LPAC_SHA256="661dffbd1e9e5732dab4a0bb0a9837d4906c8c66bd748bda262fe3e8d3e420f6"
 LPAC_TAR="$DL_DIR/lpac-$LPAC_VER.tar.gz"
-if [ ! -f "$LPAC_TAR" ]; then
+_lpac_verify() {
+    if command -v sha256sum >/dev/null 2>&1; then
+        printf '%s  %s\n' "$LPAC_SHA256" "$LPAC_TAR" | sha256sum -c - >/dev/null 2>&1
+    else
+        printf '%s  %s\n' "$LPAC_SHA256" "$LPAC_TAR" | shasum -a 256 -c - >/dev/null 2>&1
+    fi
+}
+if [ ! -f "$LPAC_TAR" ] || ! _lpac_verify; then
+    rm -f "$LPAC_TAR"
     curl --fail --location --silent --show-error --retry 3 \
         --proto '=https' --proto-redir '=https' \
         -o "$LPAC_TAR" "https://codeload.github.com/estkme-group/lpac/tar.gz/refs/tags/v$LPAC_VER"
 fi
-if command -v sha256sum >/dev/null 2>&1; then
-    printf '%s  %s\n' "$LPAC_SHA256" "$LPAC_TAR" | sha256sum -c -
-else
-    printf '%s  %s\n' "$LPAC_SHA256" "$LPAC_TAR" | shasum -a 256 -c -
-fi
+_lpac_verify || { echo "ERROR: lpac tarball sha256 mismatch after re-download" >&2; exit 1; }
 LPAC_WORK="$(mktemp -d)"
 tar -xzf "$LPAC_TAR" --strip-components=1 -C "$LPAC_WORK"
 patch -d "$LPAC_WORK" -p1 < "$REPO_ROOT/patches/euicc/lpac-2.3.0-stdin-and-verified-https.patch"
