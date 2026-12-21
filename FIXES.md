@@ -1,0 +1,46 @@
+# FIXES — 审查驱动的缺陷修复（fork 本地工作副本）
+
+基线：上游 Jack-bin183/Mwrt-Mu5250 main @ 70ef3144b1af（2026-12-20），codeload 快照。
+本副本在其上按下述审查编号提交修复；未在任何真机上刷写或运行，语法级校验全部通过
+（sh -n / bash -n / python -m py_compile）。编号对应《Mwrt-Mu5250-审查报告.md》。
+
+## 已修复
+
+| 编号 | 文件 | 修复内容 |
+|------|------|----------|
+| H1 | boot-dual-slot/decide-boot.sh | Reset 键正则改 gpio-?93 并去掉 musl 不支持的 GNU 词边界转义，恢复硬件复位兜底 |
+| H2 | kernel-7.3.9/mk_openwrt_initramfs.py | 90s 健康门仅在首次启动要求 SSH/HTTP 在听（ml-first-boot-done 标记）；稳态续租去掉 :0016 条件，用户关闭 dropbear/uhttpd 不再触发重启循环 |
+| H3 | kernel-7.3.9/mk_openwrt_initramfs.py | 关机充电循环每秒续租 240s，充电期间不再被硬件看门狗重启 |
+| H4 | boot-dual-slot/u60-install.sh.in | 安装时区分 skipped 与 write/verify 失败：写失败立即用原厂备份还原并回读校验，还原失败禁止切槽/重启；备份保存失败中止。卸载时 boot_a 还原失败即中止（不切槽不重启），boot_b 还原失败明确告警 |
+| M1 | kernel-7.3.9/qcom_gunyah_failsafe.c | 防御性：f000000.pinctrl 找不到时回退尝试 f100000.pinctrl（真实 label 待真机确认） |
+| M2 | boot-dual-slot/u60-install.sh.in | boot_b 原厂备份改为首次写入前强制：全镜像扫描识别是否已是 Mwrt（避免污染备份），blockdev 取真实尺寸，dd 失败/空文件/gzip 校验失败即中止，记录 sha256 |
+| M3 | u60-install.sh.in + mk_openwrt_initramfs.py | 切换 current 前把旧 rootfs 保留为 .prev 并写 previous_rootfs + rollback_on_fail，自动回滚不再是死代码；首次健康启动后解除 rollback_on_fail（.prev 保留供手动 rollback） |
+| M4 | u60-install.sh.in + rc.common.wrapper | rc.common 备份失败即中止；wrapper 两处 source 加存在性守卫，.stock 缺失时写 kmsg 并退出而非静默瘫痪 |
+| M6 | boot-dual-slot/u60-install.sh.in | awk 改用 -v q 传引号 + index() 匹配，去掉 BusyBox 兼容性存疑的 \x27 转义 |
+| M7 | boot-dual-slot/u60-install.sh.in | 切槽结果显式校验，失败即中止不重启；在 Mwrt 内卸载时明确列出未完成项（boot_b 未还原、数据未清），不再谎报"纯净原厂" |
+| L1 | kernel-7.3.9/build_kernel_7_3_9.sh | 内核源码包支持 sha256 sidecar 校验（无 sidecar 时显式告警）；核心补丁改 dry-run 预检 + 成功标记文件，杜绝半补丁树被跳过 |
+| L2 | kernel-7.3.9/mk_bootimg.py | AVB 公钥回验改用 tempfile 随机路径并清理，消除固定 /tmp 路径抢占风险 |
+| L3 | scripts/package-mwrt-installer.py | 跳过硬链接/设备节点等特殊 tar 条目、剥除 setuid/setgid/sticky 位时输出告警，不再静默 |
+| L4 | scripts/build-from-source.sh | lpac 缓存 hash 不符自动删除重下，重下后仍不符才报错退出 |
+| L5 | rootfs-overlay/usr/libexec/u60-ram-keepalive.sh | 健康源与 H2 新策略对齐（LAN 在即可续租），去掉对无人创建的 SSH/HTTP 条件的依赖 |
+| L6 | boot-dual-slot/decide-boot.sh | grep -c 无匹配时不再产生 "0\n0" 双行（|| true 替代 || echo 0） |
+| L7 | boot-dual-slot/u60-install.sh.in | 写分区前按 by-name 符号链接核对 boot_a/boot_b/system_a 与硬编码分区号一致，不符即中止 |
+| L8 | boot-dual-slot/u60-install.sh.in | dropbearkey 失败不再在 set -e 下中途流产，密钥存在才 chmod/备份 |
+
+## 未改动 / 待真机验证
+
+- M5（A 槽防砖 stub 注入阈值 vs 5.15 head.S 布局）：需要真机 test-patch 数据才能判断是否恒跳过，未盲改 C 代码。H4 修复后 skipped 的 rc 码会如实 surfaced，可据此诊断。
+- M1 的真实 TLMM label：已做双 label 防御，最终应以真机 /sys/kernel/u60_failsafe 日志确认。
+- M6 的 awk 行为与 read -r -t 12：需在原厂 BusyBox 上回归。
+- H2/H3 看门狗行为：需真机验证首次启动门、关 SSH 后稳态、关机充电续租。
+- 本副本所有修改仅通过语法级校验，未编译固件、未刷机。
+
+## 提交划分
+
+1. fix(boot): H1 + L6（decide-boot.sh）
+2. fix(initramfs): H2 + H3 + M3 解除（mk_openwrt_initramfs.py）
+3. fix(installer): H4 + M2 + M3 武装 + M4 + M6 + M7 + L7 + L8（u60-install.sh.in, rc.common.wrapper）
+4. fix(failsafe): M1 防御（qcom_gunyah_failsafe.c）
+5. fix(build): L1 + L2 + L3 + L4（build_kernel, mk_bootimg, package, build-from-source）
+6. fix(overlay): L5（u60-ram-keepalive.sh）
+7. docs: FIXES.md
