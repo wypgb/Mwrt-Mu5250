@@ -103,7 +103,7 @@ start_stock_ssr_guard() {
 		done
 		_last_crashes=0
 		for _j in $(seq 1 60); do
-			_cur_crashes="$(dmesg 2>/dev/null | grep -c 'handling crash #' || echo 0)"
+			_cur_crashes="$(dmesg 2>/dev/null | grep -c 'handling crash #' || true)"
 			if [ "${_cur_crashes:-0}" -gt "${_last_crashes:-0}" ] 2>/dev/null; then
 				_last_crashes="$_cur_crashes"
 				for _w in $(seq 1 20); do
@@ -226,7 +226,7 @@ if [ -f "$CUSTOM_BASE/DISABLE" ]; then
 fi
 
 # 2. Hardware reset key override (gpio93 / rst-key active-low)
-if [ -r /sys/kernel/debug/gpio ] && grep -qE 'gpio-93[[:space:]].*\bin[[:space:]]+lo\b' /sys/kernel/debug/gpio 2>/dev/null; then
+if [ -r /sys/kernel/debug/gpio ] && grep -qE 'gpio-?93[[:space:]].*in[[:space:]]+lo' /sys/kernel/debug/gpio 2>/dev/null; then
 	echo "stock" > "$STATE_DIR/boot_mode"
 	echo "0" > "$STATE_DIR/boot_fail_count"
 	choose_stock "hardware_rst_key_pressed"
