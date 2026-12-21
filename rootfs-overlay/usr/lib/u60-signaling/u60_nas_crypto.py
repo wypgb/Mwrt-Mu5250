@@ -14,6 +14,8 @@ _LIB = None
 _LIB_ERROR = None
 _LIB_LOCK = threading.Lock()
 _SESSIONS = {}
+_SESSION_KAMF = {}
+_COUNT_STATE = {}
 _SESSIONS_LOCK = threading.RLock()
 
 
@@ -101,6 +103,8 @@ def _cipher(key, count, bearer, direction, data, algorithm):
         direction = {"uplink": 0, "downlink": 1}.get(direction.lower(), -1)
     else:
         direction = int(direction)
+    if direction not in (0, 1):
+        raise ValueError("NAS direction must be uplink/downlink or 0/1")
     status = _load_library().u60_nas_cipher(
         _buf(key), algorithm, int(count) & 0xFFFFFFFF, int(bearer),
         direction, (ctypes.c_ubyte * len(data)).from_buffer(data) if data else None,
@@ -158,7 +162,10 @@ def derive_k_amf(k_seaf, supi, abba):
 
 
 def derive_k_nas_5g(k_amf, algorithm_type, algorithm_id):
-    return _kdf(k_amf, 0x69, bytes([algorithm_type, algorithm_id]))[:16]
+    # TS 33.501 Annex A.8: P0 is the one-octet algorithm type distinguisher
+    # and P1 is the one-octet algorithm identity.  Algorithm keys are the
+    # least significant 128 bits of the 256-bit KDF result.
+    return _kdf(k_amf, 0x69, bytes([algorithm_type]), bytes([algorithm_id]))[16:]
 
 
 def _load_config():
@@ -188,6 +195,92 @@ def active_key_fingerprint():
 def reset_session_cache():
     with _SESSIONS_LOCK:
         _SESSIONS.clear()
+        _SESSION_KAMF.clear()
+        _COUNT_STATE.clear()
+
+
+def _nas_count(capture_id, rat, direction, key, algorithm, seq):
+    """Estimate COUNT from the sequence number in a capture stream.
+
+    NAS COUNT is a 16-bit overflow counter followed by the 8-bit sequence
+    number.  A caller without a capture id has no ordering context, so its
+    historical behavior (overflow zero) is retained.
+    """
+    seq = int(seq) & 0xFF
+    if capture_id is None:
+        return seq
+    state_key = (str(capture_id), rat, direction)
+    previous = _COUNT_STATE.get(state_key)
+    if previous is None or previous[:2] != (key, algorithm):
+        count = seq
+        _COUNT_STATE[state_key] = (key, algorithm, count)
+        return count
+    previous_count = previous[2]
+    previous_seq = previous_count & 0xFF
+    overflow = previous_count >> 8
+    if seq < previous_seq and previous_seq - seq > 128:
+        overflow += 1
+    elif seq > previous_seq and seq - previous_seq > 128 and overflow:
+        overflow -= 1
+    count = (overflow << 8) | seq
+    if count > previous_count:
+        _COUNT_STATE[state_key] = (key, algorithm, count)
+    return count
+
+
+def _observe_security_mode_command(capture_id, data):
+    """Record the selected 5G NAS encryption algorithm from a plain SMC."""
+    if not capture_id or len(data) < 4 or data[:3] != b"\x7e\x00\x5e":
+        return
+    # Selected NAS security algorithms: high nibble is 5G-EA, low nibble is
+    # 5G-IA.  The first field is therefore enough for the ciphering key.
+    algorithm = data[3] >> 4
+    if algorithm not in (1, 2, 3):
+        return
+    with _SESSIONS_LOCK:
+        session = _SESSIONS.get(str(capture_id))
+        if session is not None:
+            kamf = _SESSION_KAMF.get(str(capture_id))
+            key = derive_k_nas_5g(kamf, 1, algorithm) if kamf is not None else session[0]
+            _SESSIONS[str(capture_id)] = (key, algorithm)
+            _COUNT_STATE.pop((str(capture_id), "NR", "uplink"), None)
+            _COUNT_STATE.pop((str(capture_id), "NR", "downlink"), None)
+
+
+def _parse_authentication_request(data):
+    """Extract RAND, AUTN and ABBA from a plain 5GMM Authentication Request.
+
+    RAND is a fixed-length IE (IEI 0x21); AUTN carries a length octet (IEI
+    0x20).  Accept the fixed-length AUTN form as well because older captures
+    and vendor tools omit the length octet.
+    """
+    if len(data) < 41 or data[:3] != b"\x7e\x00\x56":
+        return None
+    abba_len = data[4]
+    abba_start = 5
+    rand_iei = abba_start + abba_len
+    if rand_iei >= len(data) or data[rand_iei] != 0x21:
+        return None
+    rand_start = rand_iei + 1
+    # Prefer the layout whose next IE is AUTN.  This supports both the fixed
+    # RAND used by TS 24.501 and vendor encoders that add an explicit length.
+    if rand_start + 16 < len(data) and data[rand_start + 16] == 0x20:
+        pass
+    elif (rand_start + 17 < len(data) and data[rand_start] == 16
+          and data[rand_start + 17] == 0x20):
+        rand_start += 1
+    else:
+        return None
+    rand = data[rand_start:rand_start + 16]
+    autn_iei = rand_start + 16
+    if autn_iei + 1 >= len(data) or data[autn_iei] != 0x20:
+        return None
+    autn_start = autn_iei + 1
+    if data[autn_start] == 16:
+        autn_start += 1
+    if autn_start + 16 > len(data):
+        return None
+    return rand, data[autn_start:autn_start + 16], data[abba_start:rand_iei]
 
 
 def _configured_keys(rat):
@@ -212,14 +305,14 @@ def observe_nas_bytes(capture_id, rat, payload):
         return
     try:
         data = bytes(payload)
+        _observe_security_mode_command(capture_id, data)
         cfg, _ = _load_config()
         if not cfg or "ki" not in cfg or "op" not in cfg or "supi" not in cfg:
             return
-        # 5GMM AUTHENTICATION REQUEST: RAND is followed by ngKSI, ABBA and AUTN.
-        if len(data) < 42 or data[:3] != b"\x7e\x00\x56":
+        parsed = _parse_authentication_request(data)
+        if parsed is None:
             return
-        rand = data[8:24]
-        autn = data[-16:]
+        rand, autn, abba = parsed
         ki, op = bytes.fromhex(cfg["ki"]), bytes.fromhex(cfg["op"])
         opc = compute_opc(ki, op)
         _, ck, ik, _, _ = milenage_f2345(ki, opc, rand)
@@ -230,20 +323,40 @@ def observe_nas_bytes(capture_id, rat, payload):
         sn_name = f"5G:mnc{mnc.zfill(3)}.mcc{mcc}.3gppnetwork.org"
         kausf = derive_k_ausf(ck, ik, sn_name, autn[:6])
         kseaf = derive_k_seaf(kausf, sn_name)
-        kamf = derive_k_amf(kseaf, str(cfg["supi"]), bytes.fromhex(str(cfg.get("abba", "0000"))))
-        # The RRC SecurityModeCommand selects the algorithm. The supplied fixtures
-        # and the supported 5G profile select NEA2; algorithm selection is included
-        # in the configured-key path when an operator supplies explicit keys.
-        key = derive_k_nas_5g(kamf, 1, int(cfg.get("nea", 2)))
+        if len(abba) < 2:
+            abba = bytes.fromhex(str(cfg.get("abba", "0000")))
+        kamf = derive_k_amf(kseaf, str(cfg["supi"]), abba)
+        algorithm = int(cfg.get("nea", 2))
         with _SESSIONS_LOCK:
-            _SESSIONS[str(capture_id)] = (key, int(cfg.get("nea", 2)))
-    except (ValueError, TypeError, KeyError, OverflowError):
+            existing = _SESSIONS.get(str(capture_id))
+            if existing is not None and existing[1] in (1, 2, 3):
+                algorithm = existing[1]
+        if algorithm not in (1, 2, 3):
+            return
+        key = derive_k_nas_5g(kamf, 1, algorithm)
+        with _SESSIONS_LOCK:
+            _SESSIONS[str(capture_id)] = (key, algorithm)
+            _SESSION_KAMF[str(capture_id)] = kamf
+            _COUNT_STATE.pop((str(capture_id), "NR", "uplink"), None)
+            _COUNT_STATE.pop((str(capture_id), "NR", "downlink"), None)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError):
         return
 
 
 def try_decrypt_nas(payload, rat, direction, capture_id=None, validator=None):
     data = bytes(payload)
     if rat not in ("NR", "LTE") or len(data) < 7:
+        return None
+    try:
+        if isinstance(direction, str):
+            direction = direction.lower()
+            if direction not in ("uplink", "downlink"):
+                return None
+        else:
+            direction = {0: "uplink", 1: "downlink"}.get(int(direction))
+            if direction is None:
+                return None
+    except (TypeError, ValueError):
         return None
     keys = _configured_keys(rat)
     if keys is None and capture_id is not None:
@@ -258,12 +371,12 @@ def try_decrypt_nas(payload, rat, direction, capture_id=None, validator=None):
     elif (data[0] >> 4) not in (2, 4):
         return None
     seq = data[6] if rat == "NR" else data[5]
-    count = seq
+    count = _nas_count(capture_id, rat, direction, key, algorithm, seq)
     cipher = data[7:] if rat == "NR" else data[6:]
     bit = 0 if direction == "uplink" else 1
     try:
         plain = _cipher(key, count, 1 if rat == "NR" else 0, bit, cipher, algorithm)
-    except (ValueError, TypeError):
+    except (OSError, RuntimeError, ValueError, TypeError):
         return None
     if validator is not None and not validator(plain):
         return None
