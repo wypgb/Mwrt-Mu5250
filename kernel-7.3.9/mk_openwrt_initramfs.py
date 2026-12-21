@@ -593,6 +593,7 @@ if [ "$_is_offmode_charger" = "1" ]; then
                 fi
             done
         fi
+        [ -w /sys/kernel/u60_failsafe/confirm ] && echo 240 > /sys/kernel/u60_failsafe/confirm 2>/dev/null || true
         sleep 1
     done
     rm -f /tmp/.u60-offmode-charger /tmp/.u60-charger-poweron
@@ -859,6 +860,10 @@ RUNNER_PID=$!
 # 8. Wait up to 90s for br-lan + SSH :22 + HTTP/HTTPS :80/:443 (fast 400ms poll), enslaving usb0 immediately
 healthy=0
 usb_enslaved=0
+# H2 fix: require SSH/HTTP only on the very first boot; later boots accept LAN+procd
+# (user may legitimately disable dropbear/uhttpd via LuCI).
+_first_boot=1
+[ -f "$STATE_DIR/ml-first-boot-done" ] && _first_boot=0
 for _sec in $(seq 1 225); do
     msleep 400
     if ! kill -0 "$RUNNER_PID" 2>/dev/null; then
@@ -881,7 +886,7 @@ for _sec in $(seq 1 225); do
     has_http=0
     awk '$4 == "0A" && ($2 ~ /:0050$/ || $2 ~ /:01BB$/) {found=1; exit 0} END {exit(found?0:1)}' /proc/net/tcp /proc/net/tcp6 2>/dev/null && has_http=1
 
-    if [ "$has_lan" = "1" ] && [ "$has_ssh" = "1" ] && [ "$has_http" = "1" ]; then
+    if [ "$has_lan" = "1" ] && { [ "$_first_boot" = "0" ] || { [ "$has_ssh" = "1" ] && [ "$has_http" = "1" ]; }; }; then
         healthy=1
         break
     fi
@@ -923,6 +928,8 @@ if [ "$BOOT_MODE" = "prod" ] && [ -x /sbin/abctl ]; then
 fi
 
 echo "0" > "$STATE_DIR/boot_fail_count" 2>/dev/null || true
+touch "$STATE_DIR/ml-first-boot-done" 2>/dev/null || true
+rm -f "$STATE_DIR/rollback_on_fail" 2>/dev/null || true
 echo "HEALTHY_MAINLINE_$(uname -r) $(date -Iseconds 2>/dev/null || date)" > "$STATE_DIR/last_boot_status" 2>/dev/null || true
 echo "none" > "$STATE_DIR/last_fallback_reason" 2>/dev/null || true
 if [ ! -f "$STATE_DIR/ipa-accel.disabled" ] && [ -x /usr/bin/nsenter ] && [ -f /tmp/.u60-custom-procd.pid ]; then
@@ -939,7 +946,7 @@ if [ ! -f "$STATE_DIR/ipa-accel.disabled" ] && [ -x /usr/bin/nsenter ] && [ -f /
 fi
 dmesg > /data/mainline-openwrt-boot-dmesg.log 2>&1 || true
 sync
-klog "U60_MAINLINE_OPENWRT_BOOT_HEALTHY (kernel=$(uname -r) mode=$BOOT_MODE br-lan+SSH+LuCI UP)"
+klog "U60_MAINLINE_OPENWRT_BOOT_HEALTHY (kernel=$(uname -r) mode=$BOOT_MODE br-lan UP first_boot=$_first_boot ssh=$has_ssh http=$has_http)"
 
 # 9. Steady-state PID 1 supervisor loop
 _diag_tick=0
@@ -991,8 +998,7 @@ while true; do
     fi
     if [ "$BOOT_MODE" = "prod" ] && [ -w /sys/kernel/u60_failsafe/confirm ]; then
         if [ -d /sys/class/net/br-lan ] && \
-           { [ -n "$(ls -A /sys/class/udc 2>/dev/null || true)" ] || [ -d /sys/bus/usb/devices/usb1 ]; } && \
-           grep -q ":0016 " /proc/net/tcp /proc/net/tcp6 2>/dev/null; then
+           { [ -n "$(ls -A /sys/class/udc 2>/dev/null || true)" ] || [ -d /sys/bus/usb/devices/usb1 ]; }; then
             echo 180 > /sys/kernel/u60_failsafe/confirm 2>/dev/null || true
         fi
     fi
