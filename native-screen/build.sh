@@ -4,8 +4,10 @@ set -euo pipefail
 
 OPENWRT_DIR="${OPENWRT_DIR:-$HOME/openwrt-u60-src}"
 if [ -d "$OPENWRT_DIR/staging_dir" ]; then
-    TC_DIR=$(ls -d "$OPENWRT_DIR"/staging_dir/toolchain-aarch64_generic_gcc-*_musl | head -n 1)
-    TGT_DIR=$(ls -d "$OPENWRT_DIR"/staging_dir/target-aarch64_generic_musl* | head -n 1)
+    _tc=( "$OPENWRT_DIR"/staging_dir/toolchain-aarch64_generic_gcc-*_musl )
+    _tgt=( "$OPENWRT_DIR"/staging_dir/target-aarch64_generic_musl* )
+    TC_DIR="${_tc[0]}"
+    TGT_DIR="${_tgt[0]}"
     export STAGING_DIR="$OPENWRT_DIR/staging_dir"
     CC="$TC_DIR/bin/aarch64-openwrt-linux-musl-gcc"
     STRIP="$TC_DIR/bin/aarch64-openwrt-linux-musl-strip"

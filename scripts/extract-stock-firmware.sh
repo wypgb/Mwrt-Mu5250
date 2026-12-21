@@ -112,7 +112,7 @@ fi
 
 find_one() {
     local name="$1"
-    find "$STAGE_DIR" -type f -name "$name" | head -n 1
+    find "$STAGE_DIR" -type f -name "$name" -print -quit
 }
 
 AMSS_SRC="$(find_one amss20.bin)"
