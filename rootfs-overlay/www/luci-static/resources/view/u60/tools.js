@@ -2258,7 +2258,7 @@ return view.extend({
 							E('p', { 'class': 'ut-card-desc' }, [ '机身小屏与网页后台共用 Better-Speedtest 核心（支持全球网测、Ookla、多源 CDN 上下行、延迟与抖动测试）。' ])
 						]),
 						E('a', {
-							'href': L.url('admin', 'network', 'speedtest'),
+							'href': L.url('admin', 'services', 'speedtest'),
 							'class': 'ut-btn ut-btn-primary',
 							'style': 'text-decoration:none;white-space:nowrap;'
 						}, [ '打开网页测速面板' ])
