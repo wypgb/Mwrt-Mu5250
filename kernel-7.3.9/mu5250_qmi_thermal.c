@@ -2,7 +2,7 @@
 /*
  * Qualcomm QMI Thermal Mitigation Cooling Driver (TMD v01, service 0x18) &
  * Qualcomm QMI Thermal Sensor Driver (TS v02, service 0x17)
- * forward-ported to Mainline Linux 7.3+ for ZTE U60 Pro (MU5250 / SDX75)
+ * forward-ported to Mainline Linux 7.3+ for U60 Pro (MU5250 / SDX75)
  *
  * Based on msm-kernel drivers/thermal/qcom/{qmi_cooling.c,qmi_sensors_v2.c}:
  *   Copyright (c) 2017-2021, The Linux Foundation. All rights reserved.

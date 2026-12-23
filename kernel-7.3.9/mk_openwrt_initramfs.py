@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 Builds the Full OpenWrt 25.12.6 + Mainline Linux 7.3.9 Stage-0/Stage-1 Initramfs
-(`build/mainline/initramfs-openwrt.cpio`) for ZTE U60 Pro (MU5250 / Qualcomm SDX75):
+(`build/mainline/initramfs-openwrt.cpio`) for U60 Pro (MU5250 / Qualcomm SDX75):
 
 Architecture:
   - Stage-0 (`/init` in initramfs):
@@ -326,7 +326,7 @@ exec /sbin/switch_root /newroot /sbin/u60-mainline-init
 
 
 STAGE1_TEMPLATE = r"""#!/bin/sh
-# Stage-1 PID 1 Mainline Linux 7.3.9 Host Supervisor for ZTE U60 Pro (OpenWrt 25.12.6)
+# Stage-1 PID 1 Mainline Linux 7.3.9 Host Supervisor for U60 Pro (OpenWrt 25.12.6)
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
@@ -652,8 +652,8 @@ echo 0x00   > "$G/bDeviceSubClass" 2>/dev/null || true
 echo 0x00   > "$G/bDeviceProtocol" 2>/dev/null || true
 echo super-speed-plus > "$G/max_speed" 2>/dev/null || true
 echo "$_usb_ser"            > "$G/strings/0x409/serialnumber"
-echo "ZTE,Incorporated"     > "$G/strings/0x409/manufacturer"
-echo "ZTE Mobile Broadband" > "$G/strings/0x409/product"
+echo "Mobile Broadband"     > "$G/strings/0x409/manufacturer"
+echo "Mobile Broadband" > "$G/strings/0x409/product"
 echo 1         > "$G/os_desc/use" 2>/dev/null || true
 echo 0xbc      > "$G/os_desc/b_vendor_code" 2>/dev/null || true
 echo "MSFT100" > "$G/os_desc/qw_sign" 2>/dev/null || true
@@ -803,7 +803,9 @@ klog "Launching Mwrt 25.12.6 procd from $OWRT_RUN_ROOT via $UNSHARE_BIN"
     chmod 0755 "$R" 2>/dev/null || :
     mount --bind "$R" "$R"
     mount -t tmpfs -o mode=1777,nosuid,nodev,noatime,size=256M tmpfs "$R/tmp"
-    mkdir -p -m 0755 "$R/tmp/run" "$R/tmp/lock" "$R/tmp/log" "$R/tmp/state"
+    mkdir -p -m 0755 "$R/tmp/run" "$R/tmp/lock" "$R/tmp/log" "$R/tmp/state" "$R/tmp/resolv.conf.d"
+    [ -f "$R/tmp/resolv.conf.d/resolv.conf.auto" ] || : > "$R/tmp/resolv.conf.d/resolv.conf.auto"
+    ln -snf /tmp/resolv.conf.d/resolv.conf.auto "$R/tmp/resolv.conf"
     [ -f /tmp/.u60-usb-ids ] && cp -pf /tmp/.u60-usb-ids "$R/tmp/.u60-usb-ids" 2>/dev/null || :
     mount --bind /proc "$R/proc"
     mount --rbind /sys "$R/sys"
@@ -832,7 +834,9 @@ klog "Launching Mwrt 25.12.6 procd from $OWRT_RUN_ROOT via $UNSHARE_BIN"
             fi
         fi
     fi
-    if [ -x "$R/usr/sbin/hostapd" ]; then
+    # A bind mount follows hostapd -> wpad and would also intercept wpa_supplicant.
+    # u60-wifi-hapd.sh already strips vendor options from mainline AP configs.
+    if [ -x "$R/usr/sbin/hostapd" ] && [ ! -L "$R/usr/sbin/hostapd" ]; then
         mkdir -p "$R/tmp/.u60-hapd-orig"
         : > "$R/tmp/.u60-hapd-orig/hostapd"
         mount --bind "$R/usr/sbin/hostapd" "$R/tmp/.u60-hapd-orig/hostapd" 2>/dev/null || :

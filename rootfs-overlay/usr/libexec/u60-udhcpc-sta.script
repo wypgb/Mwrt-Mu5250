@@ -1,5 +1,5 @@
 #!/bin/sh
-# BusyBox udhcpc hook for ZTE U60 Pro Wi-Fi Repeater (wlan0 STA -> WAN metric 5)
+# BusyBox udhcpc hook for U60 Pro Wi-Fi Repeater (wlan0 STA -> WAN metric 5)
 set -u
 
 IFACE="${interface:-wlan0}"

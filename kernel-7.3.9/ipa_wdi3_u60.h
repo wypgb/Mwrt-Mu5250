@@ -1,6 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-only */
 /*
- * ZTE U60 Pro (MU5250 / SDX75 + WCN7850) Native IPAv6.0 + ath12k WDI3_V2 Bridge
+ * U60 Pro (MU5250 / SDX75 + WCN7850) Native IPAv6.0 + ath12k WDI3_V2 Bridge
  */
 #ifndef _LINUX_IPA_WDI3_U60_H_
 #define _LINUX_IPA_WDI3_U60_H_

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Qualcomm SDX75 QPIC LCDC + ST77926 320x480 RGB565 DRM/KMS Display Driver
- * for ZTE U60 Pro (MU5250)
+ * for U60 Pro (MU5250)
  *
  * Forward-ported to Linux 7.3+ DRM/KMS + mainline bam_dma engine (&qpic_bam pipe 8)
  * with exact ST77926 QPIC SPI-LCDC configuration reverse-engineered from MU5250.
@@ -86,7 +86,7 @@ struct st77926_init_cmd {
 	u8 data[16];
 };
 
-/* Exact 60-step ST77926 init table extracted from ZTE MU5250 st77926_on() */
+/* Exact 60-step ST77926 init table extracted from MU5250 st77926_on() */
 static const struct st77926_init_cmd st77926_init_seq[] = {
 	{ 0xf1,  1,   0, { 0x00 } },
 	{ 0x60,  3,   0, { 0x00, 0x00, 0x00 } },

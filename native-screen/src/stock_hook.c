@@ -1,7 +1,7 @@
 /*
- * stock_hook.c - LD_PRELOAD overlay for Stock ZTE OS zte_topsw_devui (320x480 RGB565 DRM).
+ * stock_hook.c - LD_PRELOAD overlay for Stock OS zte_topsw_devui (320x480 RGB565 DRM).
  *
- * Non-destructively adds a "切换至 Mwrt 系统" capsule button to Stock ZTE OS's
+ * Non-destructively adds a "切换至 Mwrt 系统" capsule button to Stock OS's
  * power-key long-press menu (TUFormShutDownPopup) without modifying any Stock
  * binary or /zteoverlay file on flash.
  *

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Unattended EL2 Gunyah Hypervisor Watchdog + Rolling-Lease SSH Dead-Man's Switch
- * for ZTE U60 Pro (SDX75) Zero-Risk `fastboot boot` Mainline Kernel Bring-Up.
+ * for U60 Pro (SDX75) Zero-Risk `fastboot boot` Mainline Kernel Bring-Up.
  *
  * - EL2 Gunyah WDT is pre-armed at instruction #1 of head.S (bark=55s, bite=60s).
  * - Initial boot grace window is 90s (`U60_BOOT_GRACE_SEC`).

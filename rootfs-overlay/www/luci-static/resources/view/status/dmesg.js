@@ -187,7 +187,7 @@ return view.extend({
 				E('div', { 'style': 'margin-bottom:10px' }, [
 					E('label', { 'for': 'invertAscendingSort', 'style': 'margin-right:5px' }, _('Reverse sort')),
 					descendingSort,
-					E('label', { 'for': 'hideZteRoutinePower', 'style': 'margin: 0 6px 0 16px' }, '隐藏中兴例行电源状态 (zte_power)'),
+					E('label', { 'for': 'hideZteRoutinePower', 'style': 'margin: 0 6px 0 16px' }, '隐藏原厂例行电源状态 (zte_power)'),
 					hideZteToggle
 				]),
 				E('div', { 'style': 'margin-bottom:10px' }, [

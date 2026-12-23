@@ -1,6 +1,6 @@
 #!/usr/bin/ucode
 // SPDX-License-Identifier: GPL-3.0-or-later
-// u60-modemd: Unified Low-Overhead Telemetry & SMS Daemon for ZTE U60 Pro (SDX75 / B31)
+// u60-modemd: Unified Low-Overhead Telemetry & SMS Daemon for U60 Pro (SDX75 / B31)
 //             Atomically publishes /tmp/u60-state.json every 2 seconds for LuCI, iPhone WebApp & LCD UI.
 
 import * as fs from 'fs';
@@ -996,7 +996,7 @@ function poll_modem_medium() {
 		if ((m = match(loc_nr, /RSRQ:\s*'(-?[0-9.]+)/))) nr_rsrq = +m[1];
 		if ((m = match(loc_nr, /SNR:\s*'(-?[0-9.]+)/)))  nr_sinr = +m[1];
 	}
-	// QMI NAS --nas-get-signal-info omits RSSI on 5G SA; derive per-RB SS-RSSI (RSRP - RSRQ) matching ZTE nr5g_rssi
+	// QMI NAS --nas-get-signal-info omits RSSI on 5G SA; derive per-RB SS-RSSI (RSRP - RSRQ) matching stock nr5g_rssi
 	if (nr_rssi == null && nr_rsrp != null && nr_rsrq != null && nr_rsrp > -140 && nr_rsrq > -43) {
 		let est = nr_rsrp - nr_rsrq;
 		nr_rssi = int(est * 10.0 + (est >= 0 ? 0.5 : -0.5)) / 10.0;
@@ -1075,7 +1075,7 @@ function poll_modem_medium() {
 	if (length(carriers) > 0 && carriers[0].pci == null && pci >= 0 && ((carriers[0].rat == '5gnr') == has_5g))
 		carriers[0].pci = pci;
 
-	// Merge real NR5G / LTE Secondary Component Carriers (SCCs) via ZTE QMI 0x000B (subcmd 0x24 / 0x25)
+	// Merge real NR5G / LTE Secondary Component Carriers (SCCs) via vendor QMI 0x000B (subcmd 0x24 / 0x25)
 	if (reg || has_5g || has_lte) {
 		let ca_raw = sh(`${QMI_DIAG} ca-info`);
 		let caj = safe_json(ca_raw, {});
@@ -3231,7 +3231,7 @@ function build_full_state(ui_active) {
 	let r2 = wj.radios?.['2g'] || {};
 	let r5 = wj.radios?.['5g'] || {};
 	let r6 = wj.radios?.['6g'] || {};
-	let primary_ssid = (r5.enabled && r5.ssid) ? r5.ssid : ((r6.enabled && r6.ssid) ? r6.ssid : (r2.ssid || 'ZTE_U60Pro'));
+	let primary_ssid = (r5.enabled && r5.ssid) ? r5.ssid : ((r6.enabled && r6.ssid) ? r6.ssid : (r2.ssid || 'Mwrt_U60Pro'));
 	let nfc_en = !!wj.nfc_enabled;
 	let wifi_idle_sleeping = !!wj.idle_sleeping;
 	g_wifi_idle_sleeping = wifi_idle_sleeping;

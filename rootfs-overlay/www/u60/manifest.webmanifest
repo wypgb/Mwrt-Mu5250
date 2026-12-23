@@ -1,7 +1,7 @@
 {
-  "name": "mwrt · ZTE U60 Pro",
+  "name": "mwrt · U60 Pro",
   "short_name": "mwrt",
-  "description": "mwrt (ZTE U60 Pro) 5G 基带 · 邻区监测 · Wi-Fi 7 · 移动管理控制台",
+  "description": "mwrt (U60 Pro) 5G 基带 · 邻区监测 · Wi-Fi 7 · 移动管理控制台",
   "start_url": "/u60/",
   "scope": "/u60/",
   "display": "standalone",

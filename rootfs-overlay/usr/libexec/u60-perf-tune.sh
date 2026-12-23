@@ -172,7 +172,7 @@ tune_ini_all() {
 		done
 	fi
 	# IMPORTANT: Never mutate Stock's /etc/misc/wifi/WCNSS_qcom_cfg.ini directly on /zteoverlay!
-	# Stock ZTE OS requires gIPAConfig=0x46d + TSOEnable=0 for ipacm HW offload; launch-custom.sh
+	# Stock OS requires gIPAConfig=0x46d + TSOEnable=0 for ipacm HW offload; launch-custom.sh
 	# bind-mounts /data/openwrt-custom/state/WCNSS_qcom_cfg.ini in RAM only when booting OpenWrt.
 	for ini in \
 		/data/openwrt-custom/firmware/wlan/qca_cld/WCNSS_qcom_cfg.ini \
@@ -216,7 +216,7 @@ unload_stock_ko() {
 }
 
 disable_buggy_sfe() {
-	# Stock ZTE B31 never loads out-of-tree shortcut-fe:
+	# Stock B31 never loads out-of-tree shortcut-fe:
 	# - sfe_ipv4_recv_tcp() (sfe_ipv4.c:2916) runs AFTER ptype_all in dev.c:5420 and mutates shared
 	#   CHECKSUM_PARTIAL SKBs from rmnet_data0 rx-gro-hw in-place without skb_try_make_writable(),
 	#   corrupting downlink TCP ACK checksums and freezing client upload at 64 KB (0 Mbps)!

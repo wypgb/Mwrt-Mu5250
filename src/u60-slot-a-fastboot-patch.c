@@ -3,7 +3,7 @@
  * u60-slot-a-fastboot-patch.c
  *
  * Self-contained, zero-dependency ARM64 boot partition verifier, flasher, and
- * Slot A pre-kernel GPIO 93 -> Fastboot anti-brick stub installer for ZTE U60 Pro (MU5250).
+ * Slot A pre-kernel GPIO 93 -> Fastboot anti-brick stub installer for U60 Pro (MU5250).
  *
  * Usage:
  *   u60-slot-a-fastboot-patch patch-slot-a <boot_a_dev> <backup_gz_path>
@@ -512,11 +512,19 @@ static int patch_slot_a_buffer(uint8_t *img, size_t body_sz, size_t pgsz, size_t
     size_t stub_off = target_off - STUB_REL_BEFORE_PRIMARY;
     size_t stub_total = sizeof(STUB_BODY) + 4U;
 
-    /* Verify alignment padding cave is 100% zeros and relocation-free */
-    for (size_t i = 0; i < 1024; i++) {
-        if (kimg[stub_off + i] != 0) return -5;
+    /*
+     * Guard against overlapping static kernel page tables before __init_begin:
+     * Stock 5.15 places 6 pages (0x6000 bytes: idmap_pg_dir[3], tramp_pg_dir[1],
+     * reserved_pg_dir[1], swapper_pg_dir[1]) of zero-initialized page tables
+     * immediately after page-aligned __end_rodata. Require at least 0x8000 bytes
+     * (32 KiB) of zero pages before primary_entry so stub_off (primary_entry - 0x1000)
+     * never touches swapper_pg_dir on kernels with zero rodata->init alignment padding.
+     */
+    if (target_off < 0x8000U) return -5;
+    for (size_t zoff = target_off - 0x8000U; zoff < target_off; zoff++) {
+        if (kimg[zoff] != 0) return -5;
     }
-    for (size_t off = stub_off; off < stub_off + stub_total; off += 8) {
+    for (size_t off = stub_off; off < stub_total + stub_off; off += 8) {
         uint8_t rel_pat[16];
         uint64_t va = 0xffffffc008000000ULL + (uint64_t)off;
         uint64_t rtype = 0x403ULL;

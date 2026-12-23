@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Awinic AW9523B 6-string Constant-Current LCD Backlight Driver
- * for ZTE U60 Pro (MU5250 / Qualcomm SDX75)
+ * for U60 Pro (MU5250 / Qualcomm SDX75)
  *
  * Exposes /sys/class/leds/led:lcd (max_brightness = 255) driving the
  * 6 parallel LED strings on P0_0, P0_1, P1_0, P1_1, P1_2, P1_3
@@ -274,5 +274,5 @@ static struct i2c_driver aw9523b_bl_driver = {
 };
 module_i2c_driver(aw9523b_bl_driver);
 
-MODULE_DESCRIPTION("AW9523B LCD Backlight Driver for ZTE U60 Pro (MU5250)");
+MODULE_DESCRIPTION("AW9523B LCD Backlight Driver for U60 Pro (MU5250)");
 MODULE_LICENSE("GPL");

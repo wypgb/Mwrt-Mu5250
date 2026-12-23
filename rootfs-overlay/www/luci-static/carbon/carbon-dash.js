@@ -1704,7 +1704,7 @@
 
 			function buildHero() {
 				const hostEl = h('h2', { class: 'cb-hero-title', text: 'mwrt' });
-				const subEl = h('p', { class: 'cb-hero-sub', text: 'ZTE U60 Pro (MU5250) · 25.12.6' });
+				const subEl = h('p', { class: 'cb-hero-sub', text: 'U60 Pro (MU5250) · 25.12.6' });
 				const netEl = h('span', { class: 'cb-pill off', text: '…' });
 				const pwrEl = h('a', {
 					class: 'cb-power-link hidden',
@@ -1911,9 +1911,20 @@
 					]);
 					const backdrop = h('div', { class: 'mwrt-modal-backdrop' }, [dialog]);
 					document.body.appendChild(backdrop);
+					document.body.classList.add('mwrt-modal-open');
+					backdrop.addEventListener('touchmove', (ev) => {
+						const scroller = ev.target && ev.target.closest ? ev.target.closest('.mwrt-dialog-body') : null;
+						if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) {
+							if (ev.cancelable) ev.preventDefault();
+						}
+					}, { passive: false });
 					const close = () => {
 						backdrop.classList.remove('is-open');
-						setTimeout(() => backdrop.remove(), 180);
+						setTimeout(() => {
+							backdrop.remove();
+							if (!document.querySelector('.mwrt-modal-backdrop.is-open'))
+								document.body.classList.remove('mwrt-modal-open');
+						}, 180);
 					};
 					closeBtn.addEventListener('click', close);
 					backdrop.addEventListener('click', (ev) => { if (ev.target === backdrop) close(); });
@@ -1952,7 +1963,7 @@
 				const ver = (st.board && st.board.release && st.board.release.version) ||
 					(document.body && document.body.dataset.mwrtVersion) || '25.12.6';
 				view.hero.host.textContent = (ex && ex.brand) || 'mwrt';
-				view.hero.sub.textContent = 'ZTE U60 Pro (MU5250) · ' + ver;
+				view.hero.sub.textContent = 'U60 Pro (MU5250) · ' + ver;
 				if (ex) {
 					if (ex.ratLabel) view.hero.chipModem.textContent = ex.ratLabel;
 					view.hero.chipSms.textContent = ex.unreadSms > 0 ? ('短信 · ' + ex.unreadSms) : '短信';

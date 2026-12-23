@@ -1,6 +1,6 @@
 {#
   mwrt — Apple Light-Skeuomorphic Frosted Glass Theme for OpenWrt LuCI
-  Designed for ZTE U60 Pro (MU5250 · SDX75 · Wi-Fi 7)
+  Designed for U60 Pro (MU5250 · SDX75 · Wi-Fi 7)
   https://mwrt.me · https://github.com/Jack-bin183/Mwrt-Mu5250
 -#}
 {%
@@ -22,7 +22,7 @@
 	const init_title = is_overview ? '概览' : striptags(raw_title);
 	const init_sub = is_overview
 		? '设备状态、资源使用与网络连接'
-		: ('ZTE U60 Pro · ' + join(' / ', page_path));
+		: ('U60 Pro · ' + join(' / ', page_path));
 
 	const css_stat = stat('/www/luci-static/mwrt/css/cascade.css');
 	const css_ver = css_stat
@@ -48,6 +48,17 @@
 	<script>
 		(function() {
 			var root = document.documentElement;
+			var q = window.location.search || '';
+			if (/(?:^\?|&)ui=desktop(?:&|$)/.test(q) || /(?:^\?|&)desktop=1(?:&|$)/.test(q)) {
+				try { localStorage.setItem('mwrt.ui_target', 'desktop'); } catch (e) {}
+				if (window.history && window.history.replaceState) {
+					var cleanQ = q.replace(/^\?(?:ui=desktop|desktop=1)(?:&|$)/, '?').replace(/&(?:ui=desktop|desktop=1)/g, '');
+					if (cleanQ === '?') cleanQ = '';
+					window.history.replaceState(null, '', window.location.pathname + cleanQ + (window.location.hash || ''));
+				}
+			} else if (/(?:^\?|&)ui=auto(?:&|$)/.test(q)) {
+				try { localStorage.removeItem('mwrt.ui_target'); } catch (e) {}
+			}
 			var pref = 'dawn';
 			try {
 				var saved = localStorage.getItem('mwrt.appearance');
@@ -96,7 +107,7 @@
 		<!-- Left Floating Frosted-Glass Sidebar -->
 		<aside class="mwrt-sidebar main-left" id="mainmenu" aria-label="主导航">
 			<div class="mwrt-brand-row">
-				<a class="mwrt-brand-link" href="{{ dispatcher.build_url('admin/status/overview') }}" title="mwrt · ZTE U60 Pro">
+				<a class="mwrt-brand-link" href="{{ dispatcher.build_url('admin/status/overview') }}" title="mwrt · U60 Pro">
 					<span class="mwrt-squircle-logo" aria-hidden="true">
 						<svg viewBox="0 0 64 64" fill="none">
 							<defs>
@@ -155,7 +166,8 @@
 					</svg>
 					<span>GitHub</span>
 				</a>
-				<a class="mwrt-foot-link" href="https://mwrt.me" target="_blank" rel="noopener noreferrer" title="https://mwrt.me">mwrt 官网</a>
+				<a class="mwrt-foot-link" href="/u60/?ui=mobile" title="打开移动端触控面板 (/u60/)">移动版</a>
+				<a class="mwrt-foot-link" href="https://mwrt.me" target="_blank" rel="noopener noreferrer" title="https://mwrt.me">官网</a>
 				<a class="mwrt-foot-link mwrt-foot-logout" href="{{ dispatcher.build_url('admin/logout') }}">退出</a>
 			</div>
 		</aside>

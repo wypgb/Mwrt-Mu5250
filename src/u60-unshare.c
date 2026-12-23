@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * u60-unshare.c - Self-contained static namespace launcher for ZTE U60 Pro (MU5250)
+ * u60-unshare.c - Self-contained static namespace launcher for U60 Pro (MU5250)
  *
  * Replaces external util-linux/busybox `unshare` with zero shared-library or
- * OpenWrt package-selection dependencies, supporting Stock ZTE B31 and Custom
+ * OpenWrt package-selection dependencies, supporting Stock B31 and Custom
  * OpenWrt 25.12 environments identically.
  */
 

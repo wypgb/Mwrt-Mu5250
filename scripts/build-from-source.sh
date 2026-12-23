@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # ==============================================================================
-# End-to-End Pure-Source Build Script for ZTE U60 Pro (MU5250) Mwrt 7.3.9
+# End-to-End Pure-Source Build Script for U60 Pro (MU5250) Mwrt 7.3.9
 # (Mainline Linux 7.3.9 + OpenWrt 25.12.6 + Dual-Slot Stock-OS Installer)
 #
 # Usage (Ubuntu 22.04 / 24.04 x86_64 or arm64 with clang / lld / llvm):
@@ -75,7 +75,7 @@ if [ "$SKIP_KERNEL" = "0" ] && [ "$DOWNLOAD_ONLY" = "0" ]; then
         cat >&2 <<'EOF'
 ERROR: Missing factory WCN7850 wireless firmware/calibration files.
 Before running ./scripts/build-from-source.sh, extract them once from your own
-ZTE U60 Pro (Stock ZTE OS):
+U60 Pro (Stock OS):
 
   ./scripts/extract-stock-firmware.sh root@192.168.0.1
 EOF
@@ -340,6 +340,26 @@ if [ -f "$OUT_BIN_DIR/procd" ] && ! grep -qa 'PROCD_SUBREAPER' "$OUT_BIN_DIR/pro
     exit 1
 fi
 
+verify_aarch64_elf() {
+    python3 - "$@" <<'PY'
+import pathlib, struct, sys
+for p_str in sys.argv[1:]:
+    p = pathlib.Path(p_str)
+    if not p.is_file():
+        raise SystemExit(f"ERROR: Expected aarch64 ELF binary missing: {p}")
+    hdr = p.read_bytes()[:20]
+    if len(hdr) < 20 or hdr[:6] != b"\x7fELF\x02\x01":
+        raise SystemExit(
+            f"ERROR: {p} is not a 64-bit little-endian ELF (first 8 bytes: {hdr[:8].hex(' ')})"
+        )
+    e_type, e_machine = struct.unpack_from("<HH", hdr, 16)
+    if e_machine != 183 or e_type not in (2, 3):
+        raise SystemExit(
+            f"ERROR: {p} has unexpected ELF type={e_type} machine={e_machine} (expected ET_EXEC/ET_DYN aarch64=183)"
+        )
+PY
+}
+
 # Build better-speedtest from Go source if Go compiler is available
 GO_BIN=""
 if command -v go >/dev/null 2>&1; then
@@ -353,15 +373,39 @@ if [ -n "$GO_BIN" ]; then
         git clone --depth 1 -b "${BS_VER:-v0.0.3}" https://github.com/Gaimoydev/better-speedtest.git "$BS_SRC"
     fi
     pushd "$BS_SRC" >/dev/null
-    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$GO_BIN" build -trimpath -ldflags="-s -w" -o "$OUT_BIN_DIR/better-speedtest" .
+    BS_PKG="."
+    if [ -f "./cmd/better-speedtest/main.go" ]; then
+        BS_PKG="./cmd/better-speedtest"
+    fi
+    CGO_ENABLED=0 GOOS=linux GOARCH=arm64 "$GO_BIN" build -trimpath -ldflags="-s -w" \
+        -o "$OUT_BIN_DIR/better-speedtest" "$BS_PKG"
     chmod 0755 "$OUT_BIN_DIR/better-speedtest"
     popd >/dev/null
+    verify_aarch64_elf "$OUT_BIN_DIR/better-speedtest"
 else
     echo "NOTE: 'go' compiler not found on host; skipping optional better-speedtest backend build."
 fi
 
 OPENWRT_DIR="$OPENWRT_DIR" FT_DIR="$FT_DIR" bash "$REPO_ROOT/native-screen/build.sh" \
     "$REPO_ROOT/native-screen" \
+    "$OUT_BIN_DIR/u60-screen-ui" \
+    "$OUT_BIN_DIR/u60-bootsplash" \
+    "$OUT_BIN_DIR/libu60_stock_hook.so"
+
+verify_aarch64_elf \
+    "$OUT_BIN_DIR/unshare" \
+    "$OUT_BIN_DIR/u60-slot-a-fastboot-patch" \
+    "$OUT_BIN_DIR/u60-reboot-bootloader" \
+    "$OUT_BIN_DIR/u60-ipa-ctl" \
+    "$OUT_BIN_DIR/u60-nsmount" \
+    "$OUT_BIN_DIR/u60-qmi-diag" \
+    "$OUT_BIN_DIR/u60-voiced" \
+    "$OUT_BIN_DIR/u60-qmi-wwan" \
+    "$OUT_BIN_DIR/u60-nas-ctl" \
+    "$OUT_BIN_DIR/u60-sim" \
+    "$OUT_BIN_DIR/u60-smtp-send" \
+    "$OUT_BIN_DIR/libu60_ipacm_shim.so" \
+    "$OUT_BIN_DIR/u60-lpac" \
     "$OUT_BIN_DIR/u60-screen-ui" \
     "$OUT_BIN_DIR/u60-bootsplash" \
     "$OUT_BIN_DIR/libu60_stock_hook.so"
@@ -404,6 +448,11 @@ for kb in qrtr-lookup qrtr-cfg rmtfs; do
     chmod 0755 "$KDIR/bin/$kb"
 done
 cp -pf "$OUT_BIN_DIR/u60-reboot-bootloader" "$KDIR/bin/u60-reboot-bootloader"
+verify_aarch64_elf \
+    "$KDIR/bin/qrtr-lookup" \
+    "$KDIR/bin/qrtr-cfg" \
+    "$KDIR/bin/rmtfs" \
+    "$KDIR/bin/u60-reboot-bootloader"
 
 PYCRATE_SRC="$WORK_DIR/pycrate"
 [ -d "$PYCRATE_SRC/.git" ] || git clone --depth 1 https://github.com/pycrate-org/pycrate.git "$PYCRATE_SRC"

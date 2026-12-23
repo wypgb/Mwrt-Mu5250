@@ -1,7 +1,7 @@
 #!/usr/bin/ucode
 // SPDX-License-Identifier: GPL-3.0-or-later
 // u60-wifi-mgr: Tri-Band Wi-Fi 7 (2.4G / 5G / 6G 320MHz EHT) + Country Code + TX Power Manager
-//               for ZTE U60 Pro (Qualcomm FastConnect 7800 / WCN7851 Dual-MAC)
+//               for U60 Pro (Qualcomm FastConnect 7800 / WCN7851 Dual-MAC)
 
 import * as fs from 'fs';
 import * as uci from 'uci';
@@ -413,8 +413,19 @@ function read_factory_macs() {
 	let wtxt = fs.readfile('/proc/1/root/etc/config/wireless') || fs.readfile('/etc/config/wireless') || '';
 	let m2 = match(wtxt, /config wifi-iface 'main_2g'[\s\S]*?option macaddr '([0-9a-fA-F:]{17})'/);
 	let m5 = match(wtxt, /config wifi-iface 'main_5g'[\s\S]*?option macaddr '([0-9a-fA-F:]{17})'/);
-	let mac2 = m2 ? lc(m2[1]) : '02:52:50:00:01:fe';
-	let mac5 = m5 ? lc(m5[1]) : '02:52:50:00:02:fe';
+	let mac2 = m2 ? lc(m2[1]) : '';
+	let mac5 = m5 ? lc(m5[1]) : '';
+	if (!mac2 || !mac5) {
+		let p0 = lc(trim(fs.readfile(`/sys/class/ieee80211/${get_phy()}/macaddress`) || ''));
+		let pm = match(p0, /^([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2}):([0-9a-f]{2})$/);
+		if (pm && p0 != '00:00:00:00:00:00') {
+			let b3 = hex(pm[4]);
+			if (!mac2) mac2 = p0;
+			if (!mac5) mac5 = sprintf('%s:%s:%s:%02x:%s:%s', pm[1], pm[2], pm[3], (b3 ^ 0x08) & 0xff, pm[5], pm[6]);
+		}
+	}
+	if (!mac2) mac2 = '02:52:50:00:01:fe';
+	if (!mac5) mac5 = '02:52:50:00:02:fe';
 	if (mac2 == mac5) mac2 = '02:52:50:00:01:fe';
 	return { mac2, mac5 };
 }
@@ -442,7 +453,7 @@ function load_cfg() {
 		country_code: cc_val,
 		prefer_pair: g.prefer_pair || '2g_5g',
 		mlo_supported: is_mainline,
-		mlo: is_mainline ? ((g.mlo ?? '1') == '1') : false,
+		mlo: is_mainline ? ((g.mlo ?? '0') == '1') : false,
 		idle_off_min,
 		idle_sleeping: !!fs.access(IDLE_SLEEP_FILE),
 		repeater: {
@@ -458,7 +469,7 @@ function load_cfg() {
 		radios: {
 			'2g': {
 				enabled: (r2.enabled ?? '1') == '1',
-				ssid: r2.ssid || 'ZTE_U60Pro',
+				ssid: r2.ssid || 'Mwrt_U60Pro',
 				key: r2.key || '12345678',
 				encryption: r2.encryption || 'sae-mixed',
 				channel: normalize_2g_channel(r2.channel || 11, cc_val),
@@ -468,7 +479,7 @@ function load_cfg() {
 			},
 			'5g': {
 				enabled: (r5.enabled ?? '1') == '1',
-				ssid: r5.ssid || 'ZTE_U60Pro',
+				ssid: r5.ssid || 'Mwrt_U60Pro',
 				key: r5.key || '12345678',
 				encryption: r5.encryption || 'sae-mixed',
 				channel: normalize_5g_channel(r5.channel || 36, r5.htmode || 'EHT80'),
@@ -478,7 +489,7 @@ function load_cfg() {
 			},
 			'6g': {
 				enabled: (r6.enabled ?? '0') == '1',
-				ssid: r6.ssid || 'ZTE_U60Pro_6G',
+				ssid: r6.ssid || 'Mwrt_U60Pro_6G',
 				key: r6.key || '12345678',
 				encryption: 'sae', // IEEE 802.11ax/be mandates WPA3-SAE + PMF on 6 GHz
 				channel: normalize_6g_psc_channel(r6.channel || 37, cc_val),
@@ -492,7 +503,7 @@ function load_cfg() {
 }
 
 function build_hapd_conf(iface, band, r, country, colocated, hbs_5g_6g, rep_on, mlo_opts) {
-	let safe_ssid = replace('' + (r.ssid || 'ZTE_U60Pro'), /[\r\n]+/g, '');
+	let safe_ssid = replace('' + (r.ssid || 'Mwrt_U60Pro'), /[\r\n]+/g, '');
 	let safe_key  = replace('' + (r.key || '12345678'), /[\r\n]+/g, '');
 	let is_ml = !fs.access('/sys/module/wlan');
 	let lines = [
@@ -2776,7 +2787,7 @@ if (cmd == 'status') {
 			// Sync active bands to primary band's SSID & key so single-SSID MLD forms automatically
 			let prim = (ctx.get('u60_wifi', 'radio_5g', 'enabled') == '1') ? 'radio_5g'
 			         : ((ctx.get('u60_wifi', 'radio_6g', 'enabled') == '1') ? 'radio_6g' : 'radio_2g');
-			let p_ssid = ctx.get('u60_wifi', prim, 'ssid') || 'ZTE_U60Pro';
+			let p_ssid = ctx.get('u60_wifi', prim, 'ssid') || 'Mwrt_U60Pro';
 			let p_key  = ctx.get('u60_wifi', prim, 'key') || '12345678';
 			for (let sec in ['radio_2g', 'radio_5g', 'radio_6g']) {
 				if (ctx.get('u60_wifi', sec, 'enabled') == '1') {

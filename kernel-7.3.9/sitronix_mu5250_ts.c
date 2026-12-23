@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * Sitronix Capacitive Touchscreen Driver for ZTE U60 Pro (MU5250 / SDX75)
+ * Sitronix Capacitive Touchscreen Driver for U60 Pro (MU5250 / SDX75)
  *
  * Clean-room mainline Linux 7.3+ implementation using Sitronix 16-bit big-endian
  * I2C register protocol, Multi-Touch Type-B (320x480), Smart-Wake-Up (DT2W KEY_POWER),
@@ -742,5 +742,5 @@ static struct i2c_driver sitronix_mu5250_driver = {
 };
 module_i2c_driver(sitronix_mu5250_driver);
 
-MODULE_DESCRIPTION("Sitronix I2C Touchscreen Driver for ZTE U60 Pro (MU5250)");
+MODULE_DESCRIPTION("Sitronix I2C Touchscreen Driver for U60 Pro (MU5250)");
 MODULE_LICENSE("GPL");

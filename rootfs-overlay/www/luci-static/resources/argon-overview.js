@@ -7,7 +7,7 @@
 'require carbon.traffic as traffic';
 
 /*
- * Carbon Overview Dashboard — LuCI Overview Glue for ZTE U60 Pro (SDX75 · Wi-Fi 7)
+ * Carbon Overview Dashboard — LuCI Overview Glue for U60 Pro (SDX75 · Wi-Fi 7)
  * Mounts luci-theme-carbon's Overview Dashboard inside the right-hand #maincontent
  * pane while keeping the existing Argon / Bootstrap shell, sidebar and login intact.
  */
@@ -249,7 +249,7 @@ const provider = {
 	board: () => callBoard().then((r) => {
 		if (!r || !r.hostname) return null;
 		const model = (!r.model || /SDXPINN|Qualcomm/i.test(r.model))
-			? 'ZTE U60 Pro (SDX75 · Wi-Fi 7)'
+			? 'U60 Pro (SDX75 · Wi-Fi 7)'
 			: r.model;
 		const desc = r.release && r.release.version
 			? 'OpenWrt ' + r.release.version
@@ -421,7 +421,7 @@ const provider = {
 
 		return {
 			brand: 'mwrt',
-			modelLine: 'ZTE U60 Pro (MU5250) · ' + ((document.body && document.body.dataset.mwrtVersion) || '25.12.6'),
+			modelLine: 'U60 Pro (MU5250) · ' + ((document.body && document.body.dataset.mwrtVersion) || '25.12.6'),
 			ratLabel: '蜂窝 · ' + ratShort,
 			operator: m.operator_zh || m.operator || '5G 蜂窝网络',
 			bandDisplay: m.ca_bands || m.band || (m.registered ? ratShort : '未驻留'),

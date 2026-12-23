@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# u60-nbr-sweep.sh: Crash-safe All-Band 4G/5G Deep Neighbor Cell Sweep for ZTE U60 Pro (SDX75)
+# u60-nbr-sweep.sh: Crash-safe All-Band 4G/5G Deep Neighbor Cell Sweep for U60 Pro (SDX75)
 #
 # Temporarily steps across non-serving 5G NR SA band layers (Sub-1G / FDD Mid / TDD High)
 # and 4G LTE full-band layer while u60-qmi-diag stream-neighbors collects real L1 QSH + 0x0043

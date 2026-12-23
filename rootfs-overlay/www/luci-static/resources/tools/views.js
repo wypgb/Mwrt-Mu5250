@@ -213,7 +213,7 @@ var CBILogreadBox = function(logtag, name) {
 						severityInvert,
 						E('label', { 'for': 'logSeveritySelect', 'style': 'margin: 0 5px' }, _('severity:')),
 						severitySelect,
-						E('label', { 'for': 'hideZteRoutineSyslog', 'style': 'margin: 0 6px 0 16px' }, '隐藏中兴例行电源状态 (zte_power)'),
+						E('label', { 'for': 'hideZteRoutineSyslog', 'style': 'margin: 0 6px 0 16px' }, '隐藏原厂例行电源状态 (zte_power)'),
 						hideZteToggle
 					]),
 					E('div', { 'style': 'margin-bottom:10px' }, [

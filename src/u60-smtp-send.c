@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * u60-smtp-send.c - Lightweight Native SMTP / SMTPS (465) / STARTTLS (587) Mail Sender
- *                   for ZTE U60 Pro (OpenWrt 25.12.6)
+ *                   for U60 Pro (OpenWrt 25.12.6)
  *
  * Dynamically loads OpenSSL 3 (libssl.so.3 + libcrypto.so.3) at runtime so zero extra
  * packages or Python SSL modules are required on the device.
@@ -1114,7 +1114,7 @@ int main(int argc, char **argv) {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
 
-    char *enc_from_name = encode_rfc2047((req.from_name && *req.from_name) ? req.from_name : "ZTE U60 Pro");
+    char *enc_from_name = encode_rfc2047((req.from_name && *req.from_name) ? req.from_name : "U60 Pro");
     char *enc_subj = encode_rfc2047((req.subject && *req.subject) ? req.subject : "U60 Pro 消息通知");
     const char *body_txt = req.body ? req.body : "";
     char *body_b64 = b64_encode((const uint8_t *)body_txt, strlen(body_txt));
@@ -1140,7 +1140,7 @@ int main(int argc, char **argv) {
         "MIME-Version: 1.0\r\n"
         "Content-Type: text/plain; charset=UTF-8\r\n"
         "Content-Transfer-Encoding: base64\r\n"
-        "X-Mailer: ZTE-U60Pro-OpenWrt\r\n"
+        "X-Mailer: Mwrt-U60Pro\r\n"
         "\r\n",
         date_hdr, enc_from_name, from_addr, to_hdr, enc_subj,
         (long long)ts.tv_sec, ts.tv_nsec, (int)getpid(), msg_dom);

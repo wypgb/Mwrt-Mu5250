@@ -1,5 +1,5 @@
 /*
- * ui_main.c - 60 FPS Pure Native Frosted-Glass Touchscreen UI for ZTE U60 Pro (OpenWrt 25.12.6)
+ * ui_main.c - 60 FPS Pure Native Frosted-Glass Touchscreen UI for U60 Pro (OpenWrt 25.12.6)
  *             FreeType Vector Typography + Starry Earth Horizon + 5 Main Pages + 11 Subpages
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -265,7 +265,7 @@ static void enter_deep_sleep_hw(drm_disp_t *disp, int dt2w)
     (void)disp;
     (void)dt2w;
     /* Keep QPIC DRM CRTC on its blanked black frame rather than calling SETCRTC(0)
-     * from userspace: stock ZTE's kernel qpic_display_suspend() & sitronix pm_suspend()
+     * from userspace: stock kernel qpic_display_suspend() & sitronix pm_suspend()
      * power down QPIC clocks & touch hardware natively inside dpm_suspend() during s2idle
      * without double-unpreparing clocks (clk_core_unprepare WARN_ON). Setting g_in_deep_sleep=1
      * also guarantees DT2W stays strictly ignored even across brief background IPA/QMI wakeups. */
@@ -465,7 +465,7 @@ static int uevent_on_readable(int fd, int *prev_usb_attached)
 #define NETLINK_ADD_MEMBERSHIP 1
 #endif
 
-/* Subscribe read-only to ZTE kernel `zte_power_genl` -> `event` multicast group so
+/* Subscribe read-only to stock kernel `zte_power_genl` -> `event` multicast group so
  * `zte_power_genl_send_event()` sees an active listener (`ret == 0` instead of `-ESRCH`)
  * and never spams `<3> zte_power_genl_send_event ... no client was listening...` into dmesg. */
 static int zte_pm_genl_open(void)
@@ -2333,7 +2333,7 @@ static int build_cover_notifs(const u60_state_t *s, ui_nav_t *nv,
             }
             it->target_sub = SUB_CLIENTS;
         } else {
-            snprintf(it->title, sizeof(it->title), "%s", s->primary_ssid[0] ? s->primary_ssid : "ZTE_WiFi7");
+            snprintf(it->title, sizeof(it->title), "%s", s->primary_ssid[0] ? s->primary_ssid : "Mwrt_WiFi7");
             snprintf(it->line1, sizeof(it->line1), "Wi-Fi 热点就绪 · 暂无接入终端");
             snprintf(it->line2, sizeof(it->line2), "查看无线二维码与网络设置");
             it->target_page = 2; /* Page 2 = Wi-Fi */
@@ -3889,7 +3889,7 @@ static int draw_sub_settings(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme
     snprintf(buf, sizeof(buf), "已运行 %ldh %ldm", s->uptime_sec / 3600, (s->uptime_sec % 3600) / 60);
     gfx_text_vcenter(g, FONT_UI, 12, 210, 353, buf, th->txt_muted, 255, ALIGN_LEFT);
 
-    /* Row 6: 3C Certification Footer Card (icon & CMIIT ID extracted from stock ZTE devui) */
+    /* Row 6: 3C Certification Footer Card (icon & CMIIT ID extracted from stock devui) */
     gfx_glass_card(g, 10, 374, 300, 92, 16, 0);
     gfx_draw_ccc_cert(g, 160 - 77 / 2, 381, th->txt_main, 242);
     gfx_text_vcenter(g, FONT_UI, 11, 160, 452, "产品认证 · CMIIT ID: 24C4401A9361",
@@ -7420,7 +7420,7 @@ int main(int argc, char **argv)
     static ui_nav_t nv;
 
     if (!demo_mode) {
-        /* Silence routine ZTE battery cycles KERN_INFO spam before initial sysfs poll */
+        /* Silence routine stock battery cycles KERN_INFO spam before initial sysfs poll */
         sysfs_write_fast("/sys/module/zte_power_class/parameters/debug_level", "4\n");
     }
     gfx_sync_custom_themes();

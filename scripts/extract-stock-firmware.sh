@@ -3,16 +3,16 @@
 # ==============================================================================
 # Extract Factory WCN7850 Wi-Fi 7 Firmware & Calibration from Your Own U60 Pro
 #
-# This repository is pure source code and does not distribute Qualcomm/ZTE
+# This repository is pure source code and does not distribute proprietary
 # binary firmware blobs. Before compiling Mainline Linux 7.3.9, run this script
-# once against your own ZTE U60 Pro (Stock ZTE OS SSH or exported archive) to
+# once against your own U60 Pro (Stock OS SSH or exported archive) to
 # populate kernel-7.3.9/fw_raw/ and kernel-7.3.9/fw/ath12k/WCN7850/hw2.0/.
 #
 # Usage:
-#   1) Pull directly over SSH from Stock ZTE OS:
+#   1) Pull directly over SSH from Stock OS:
 #        ./scripts/extract-stock-firmware.sh root@192.168.0.1
 #
-#   2) Or pack on Stock ZTE WebSSH first:
+#   2) Or pack on Stock WebSSH first:
 #        tar -czf /tmp/u60-fw.tar.gz -C / \
 #          firmware/image/kiwi/amss20.bin \
 #          firmware/image/kiwi/phy_ucode20.elf \

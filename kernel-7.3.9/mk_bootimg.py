@@ -3,7 +3,7 @@
 Packages a compiled arm64 Linux `Image` + `sdx75-zte-mu5250.dtb` into an Android
 Boot Image v2 matching `stock_boot_a.img` layout, and signs it with `vble-qti.key`
 (256-byte AVB_LE RSA-2048 PKCS#1 v1.5 SHA-256 signature + 4096-byte page tail)
-for zero-write `fastboot boot` RAM testing on ZTE U60 Pro (securestatus=1).
+for zero-write `fastboot boot` RAM testing on U60 Pro (securestatus=1).
 """
 
 import argparse

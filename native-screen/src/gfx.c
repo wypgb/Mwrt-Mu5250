@@ -2016,7 +2016,7 @@ void gfx_qr(gfx_ctx_t *g, int x, int y, int box_px, const char *payload)
 {
     uint8_t qrcode[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
     uint8_t temp[qrcodegen_BUFFER_LEN_FOR_VERSION(10)];
-    if (!qrcodegen_encodeText(payload ? payload : "WIFI:S:ZTE_U60Pro;;",
+    if (!qrcodegen_encodeText(payload ? payload : "WIFI:S:Mwrt_U60Pro;;",
                               temp, qrcode, qrcodegen_Ecc_MEDIUM,
                               1, 10, qrcodegen_Mask_AUTO, true)) {
         return;

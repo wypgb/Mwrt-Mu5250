@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * u60-ipa-ctl: Query and initialize Qualcomm IPA/RMNET WAN endpoints on SDXPINN (ZTE U60 Pro B31)
+ * u60-ipa-ctl: Query and initialize Qualcomm IPA/RMNET WAN endpoints on SDXPINN (U60 Pro B31)
  *
  * Subcommands:
  *   u60-ipa-ctl query [ifname]          - Read-only query of EPID, IPA pipe pairs, MRU, SG, features

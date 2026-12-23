@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Qualcomm SDX75 AudioReach SPF / VoNR Kernel Bridge Driver
- * for ZTE U60 Pro (MU5250) on Mainline Linux 7.3+
+ * for U60 Pro (MU5250) on Mainline Linux 7.3+
  *
  * Bridges userspace AudioReach AGM / PAL / QAHW (agm_server, csd_server,
  * libqahw.so, u60-voiced 16 kHz G.722 VoNR/VoLTE) directly to SDX75 MPSS:
@@ -941,5 +941,5 @@ static int __init mu5250_audio_bridge_init(void)
 }
 late_initcall(mu5250_audio_bridge_init);
 
-MODULE_DESCRIPTION("Qualcomm SDX75 AudioReach VoNR Kernel Bridge for ZTE MU5250");
+MODULE_DESCRIPTION("Qualcomm SDX75 AudioReach VoNR Kernel Bridge for MU5250");
 MODULE_LICENSE("GPL");

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Safe hardware reboot wrapper for OpenWrt 25.12.6 subreaper userspace on ZTE U60 Pro (B31).
+# Safe hardware reboot wrapper for OpenWrt 25.12.6 subreaper userspace on U60 Pro (B31).
 # Symmetrically holds dummy_vote_for_reboot wakelock (matching Qualcomm proxy_vote.init), enforces single-entry
 # anti-crash lock + download_mode=0, stops QMI pollers & WDS 5G cleanly, syncs ext4, and triggers kernel reboot.
 

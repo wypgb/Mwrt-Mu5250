@@ -1,4 +1,4 @@
-# Bidirectional TCP MSS clamping for ZTE U60 Pro 5G WAN (rmnet_data0)
+# Bidirectional TCP MSS clamping for U60 Pro 5G WAN (rmnet_data0)
 # Covers both bridged LAN/Wi-Fi forwarding and local egress SYNs
 # (fw4's built-in mangle_forward omits oifname "rmnet_data0" when network.wan uses proto 'none')
 

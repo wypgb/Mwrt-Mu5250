@@ -1,6 +1,7 @@
 config global 'global'
 	option country_code 'CN'
 	option prefer_pair '2g_5g'
+	option mlo '0'
 	option idle_off_min '10'
 
 config radio 'radio_2g'
@@ -19,7 +20,7 @@ config radio 'radio_5g'
 	option key '12345678'
 	option encryption 'sae-mixed'
 	option channel '36'
-	option htmode 'EHT160'
+	option htmode 'EHT80'
 	option txpower '30'
 	option hidden '0'
 

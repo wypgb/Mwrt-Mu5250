@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unified Cross-Platform High-Speed USB Gadget Switcher for ZTE U60 Pro (SDX75 / OpenWrt 25.12.6)
+# Unified Cross-Platform High-Speed USB Gadget Switcher for U60 Pro (SDX75 / OpenWrt 25.12.6)
 # Replaces stock /sbin/usb/compositions/usb_switch (via bind-mount in init mountns):
 #   - Primary default (macOS / iPhone / iPad / Windows 11 / Linux / Android 12+):
 #     1.2+ Gbps CDC-NCM (0x19d2:0x1408, functions/ncm.0) with 16KB NTB aggregation, qmult=32,
@@ -197,7 +197,7 @@ is_openwrt_active() {
 	return 1
 }
 
-# Keep ZTE kernel USB hook in passive mode (2) so Chromium/Electron WebUSB probes on macOS/Android
+# Keep stock kernel USB hook in passive mode (2) so Chromium/Electron WebUSB probes on macOS/Android
 # never trigger kernel-side RNDIS switches; u60-modemd switches to RNDIS only when a PC sink host
 # leaves CDC-ECM unconfigured / carrier-down for >=6s.
 if is_openwrt_active && [ -f /sys/class/android_usb/android0/usb_op ]; then
@@ -385,8 +385,8 @@ echo 0x0210 > bcdUSB 2>/dev/null || :
 echo "$vid" > idVendor 2>/dev/null || :
 echo "$pid" > idProduct 2>/dev/null || :
 echo 0x0519 > bcdDevice 2>/dev/null || :
-echo "ZTE Mobile Broadband" > strings/0x409/product 2>/dev/null || :
-echo "ZTE,Incorporated" > strings/0x409/manufacturer 2>/dev/null || :
+echo "Mobile Broadband" > strings/0x409/product 2>/dev/null || :
+echo "Mobile Broadband" > strings/0x409/manufacturer 2>/dev/null || :
 echo 0x80 > configs/c.1/bmAttributes 2>/dev/null || :
 echo 500 > configs/c.1/MaxPower 2>/dev/null || :
 

@@ -10,7 +10,7 @@
   <meta name="theme-color" content="#f4ece8" id="mwrt-meta-theme">
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
   <meta http-equiv="Pragma" content="no-cache">
-  <title>mwrt · ZTE U60 Pro 移动控制台</title>
+  <title>mwrt · U60 Pro 移动控制台</title>
   <link rel="manifest" href="/u60/manifest.webmanifest?v=20261219-mwrt1">
   <link rel="icon" type="image/svg+xml" href="/u60/icon.svg?v=20261219-mwrt1">
   <link rel="apple-touch-icon" href="/u60/icon.svg?v=20261219-mwrt1">
@@ -18,6 +18,17 @@
   <script>
     (function () {
       var root = document.documentElement;
+      var q = window.location.search || '';
+      if (/(?:^\?|&)ui=mobile(?:&|$)/.test(q) || /(?:^\?|&)mobile=1(?:&|$)/.test(q)) {
+        try { localStorage.setItem('mwrt.ui_target', 'mobile'); } catch (e) {}
+        if (window.history && window.history.replaceState) {
+          var cleanQ = q.replace(/^\?(?:ui=mobile|mobile=1)(?:&|$)/, '?').replace(/&(?:ui=mobile|mobile=1)/g, '');
+          if (cleanQ === '?') cleanQ = '';
+          window.history.replaceState(null, '', window.location.pathname + cleanQ + (window.location.hash || ''));
+        }
+      } else if (/(?:^\?|&)ui=auto(?:&|$)/.test(q)) {
+        try { localStorage.removeItem('mwrt.ui_target'); } catch (e) {}
+      }
       var META_COLORS = { dawn: '#f4ece8', silver: '#eef2f7', night: '#0b0e17' };
 
       function applyMwrtAppearance(pref, save) {
@@ -163,7 +174,7 @@
         <img src="/u60/icon.svg?v=20261219-mwrt1" alt="mwrt">
       </div>
       <h2 class="login-heading">mwrt</h2>
-      <p class="muted">ZTE U60 Pro (MU5250) · 移动控制台</p>
+      <p class="muted">U60 Pro (MU5250) · 移动控制台</p>
       <div class="seg-bar login-theme-seg" id="login-theme-seg">
         <button type="button" class="seg-btn mwrt-app-btn" data-mwtheme="dawn">晨曦</button>
         <button type="button" class="seg-btn mwrt-app-btn" data-mwtheme="silver">银雾</button>
@@ -178,7 +189,7 @@
             <input type="checkbox" id="login-remember">
             <span>记住登录状态</span>
           </label>
-          <a class="login-desk-link" href="/cgi-bin/luci/">桌面版后台 ›</a>
+          <a class="login-desk-link" href="/cgi-bin/luci/?ui=desktop">桌面版后台 ›</a>
         </div>
         <button type="submit" class="btn-primary full">登录</button>
       </form>

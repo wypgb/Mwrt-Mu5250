@@ -1,6 +1,6 @@
 #!/usr/bin/ucode
 // SPDX-License-Identifier: GPL-3.0-or-later
-// u60-bark: Multi-Channel Incoming SMS & Call Push Forwarder for ZTE U60 Pro (OpenWrt 25.12.6)
+// u60-bark: Multi-Channel Incoming SMS & Call Push Forwarder for U60 Pro (OpenWrt 25.12.6)
 // Channels: Enterprise WeChat (WeCom), Telegram Bot (TG), SMTP Email, Custom Webhook / DingTalk / Feishu (curl), & iOS Bark
 
 import * as fs from 'fs';
@@ -1112,7 +1112,7 @@ function send_email_push(cfg, title, subtitle, body, otp_code, extra_opts) {
 		user: cfg.email_user || '',
 		pass: cfg.email_pass || '',
 		from: cfg.email_from || cfg.email_user || '',
-		from_name: opts.group || cfg.group || 'ZTE U60 Pro',
+		from_name: opts.group || cfg.group || 'U60 Pro',
 		to: cfg.email_to,
 		subject: title || 'U60 Pro 消息通知',
 		body: content,
@@ -1276,7 +1276,7 @@ function push_sms_item(cfg, m, record_hist, prev_state) {
 	let sub    = '';
 	if (m.time && cfg.include_device_tag) sub = `${m.time} · U60 Pro`;
 	else if (m.time) sub = m.time;
-	else if (cfg.include_device_tag) sub = 'ZTE U60 Pro';
+	else if (cfg.include_device_tag) sub = 'U60 Pro';
 
 	let res = send_all_pushes(cfg, title, sub, m.text || '(空内容)', code, {
 		sender,
@@ -1408,7 +1408,7 @@ if (cmd == 'status') {
 	let dur_s = int(ARGV[3] || 0);
 	let call_ts = trim('' + (ARGV[4] || ''));
 	let now_s = trim(sh("date '+%Y-%m-%d %H:%M:%S'"));
-	let sub = cfg.include_device_tag ? `${now_s} · ZTE U60 Pro` : now_s;
+	let sub = cfg.include_device_tag ? `${now_s} · U60 Pro` : now_s;
 	let title, body, opts, preview_txt;
 	if (kind == 'voicemail') {
 		title = `📼 语音信箱新留言 · ${num}`;
@@ -1422,7 +1422,7 @@ if (cmd == 'status') {
 		preview_txt = `[未接来电] ${num}`;
 	} else {
 		title = `📞 来电提醒 · ${num}`;
-		body  = `ZTE U60 Pro 正在振铃，可通过 SIP 话机、Web 控制台或机身小屏接听/挂断。`;
+		body  = `U60 Pro 正在振铃，可通过 SIP 话机、Web 控制台或机身小屏接听/挂断。`;
 		opts  = { group: 'U60Pro通话', level: 'timeSensitive', call: '1', sender: num, msg_time: now_s };
 		preview_txt = `[来电振铃] ${num}`;
 	}

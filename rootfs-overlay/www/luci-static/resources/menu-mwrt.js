@@ -384,7 +384,7 @@ return baseclass.extend({
 			titleEl.textContent = titles[titles.length - 1];
 			subEl.textContent = titles.length > 1
 				? (titles.slice(0, -1).join(' › ') + (cat && cat.sub ? ' · ' + cat.sub : ''))
-				: ((cat && cat.sub) || 'ZTE U60 Pro (MU5250)');
+				: ((cat && cat.sub) || 'U60 Pro (MU5250)');
 		}
 	},
 
@@ -578,11 +578,52 @@ return baseclass.extend({
 		return tabContainer;
 	},
 
+	/* ---------------- Modal Scroll Lock Helper (iOS Safari + Android) ---------------- */
+	setModalScrollLock(backdrop, lock) {
+		if (lock) {
+			document.body.classList.add('mwrt-modal-open');
+			if (backdrop && !backdrop.__mwrtTouchGuard) {
+				backdrop.__mwrtTouchGuard = true;
+				var startY = 0;
+				backdrop.addEventListener('touchstart', function(ev) {
+					if (ev.touches && ev.touches.length === 1)
+						startY = ev.touches[0].clientY;
+				}, { passive: true });
+				backdrop.addEventListener('touchmove', function(ev) {
+					if (!ev.touches || ev.touches.length !== 1) return;
+					var scroller = ev.target && ev.target.closest
+						? ev.target.closest('.mwrt-dialog-body, .mwrt-spot-list')
+						: null;
+					if (!scroller) {
+						if (ev.cancelable) ev.preventDefault();
+						return;
+					}
+					if (scroller.scrollHeight <= scroller.clientHeight + 1) {
+						if (ev.cancelable) ev.preventDefault();
+						return;
+					}
+					var dy = ev.touches[0].clientY - startY;
+					var atTop = scroller.scrollTop <= 0;
+					var atBottom = scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
+					if ((atTop && dy > 0) || (atBottom && dy < 0)) {
+						if (ev.cancelable) ev.preventDefault();
+					}
+				}, { passive: false });
+			}
+		} else {
+			window.setTimeout(function() {
+				if (!document.querySelector('.mwrt-modal-backdrop.is-open'))
+					document.body.classList.remove('mwrt-modal-open');
+			}, 30);
+		}
+	},
+
 	/* ---------------- Spotlight Quick-Jump Modal (⌘K / Ctrl+K) ---------------- */
 	openSpotlight() {
 		var self = this;
 		if (this.spotBackdrop) {
 			this.spotBackdrop.classList.add('is-open');
+			this.setModalScrollLock(this.spotBackdrop, true);
 			this.spotInput.value = '';
 			this.renderSpotResults('');
 			window.setTimeout(function() { self.spotInput.focus(); }, 20);
@@ -612,7 +653,10 @@ return baseclass.extend({
 		this.spotActive = 0;
 		this.spotMatches = [];
 
-		var close = function() { backdrop.classList.remove('is-open'); };
+		var close = function() {
+			backdrop.classList.remove('is-open');
+			self.setModalScrollLock(backdrop, false);
+		};
 		backdrop.addEventListener('click', function(ev) {
 			if (ev.target === backdrop) close();
 		});
@@ -640,6 +684,7 @@ return baseclass.extend({
 		});
 
 		this.renderSpotResults('');
+		this.setModalScrollLock(backdrop, true);
 		requestAnimationFrame(function() {
 			backdrop.classList.add('is-open');
 			input.focus();
@@ -678,6 +723,7 @@ return baseclass.extend({
 			});
 			li.addEventListener('click', function() {
 				self.spotBackdrop.classList.remove('is-open');
+				self.setModalScrollLock(self.spotBackdrop, false);
 				window.location.href = m.href;
 			});
 			self.spotList.appendChild(li);
@@ -698,6 +744,7 @@ return baseclass.extend({
 
 	/* ---------------- 设备数据 Live Hardware & Baseband Telemetry Modal ---------------- */
 	openTelemetryModal() {
+		var self = this;
 		fs.read('/tmp/u60-state.json').then(function(raw) {
 			try { return JSON.parse(raw || '{}') || {}; } catch (e) { return {}; }
 		}).catch(function() { return {}; }).then(function(st) {
@@ -737,7 +784,7 @@ return baseclass.extend({
 
 			var dialog = E('div', { 'class': 'mwrt-modal-dialog', 'role': 'dialog', 'aria-label': '设备实时数据' }, [
 				E('div', { 'class': 'mwrt-dialog-head' }, [
-					E('h3', {}, [ '设备数据 · ZTE U60 Pro' ]),
+					E('h3', {}, [ '设备数据 · U60 Pro' ]),
 					closeBtn
 				]),
 				E('div', { 'class': 'mwrt-dialog-body' }, [
@@ -755,10 +802,12 @@ return baseclass.extend({
 
 			var close = function() {
 				backdrop.classList.remove('is-open');
+				self.setModalScrollLock(backdrop, false);
 				window.setTimeout(function() { backdrop.remove(); }, 200);
 			};
 			closeBtn.addEventListener('click', close);
 			backdrop.addEventListener('click', function(ev) { if (ev.target === backdrop) close(); });
+			self.setModalScrollLock(backdrop, true);
 			requestAnimationFrame(function() { backdrop.classList.add('is-open'); });
 		});
 	}

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
- * u60-qmi-diag.c - Native Qualcomm QMI/DIAG/QSH hardware bridge for ZTE U60 Pro (SDX75 / B31)
+ * u60-qmi-diag.c - Native Qualcomm QMI/DIAG/QSH hardware bridge for U60 Pro (SDX75 / B31)
  *
  * Runs against the device's stock ABI shared libraries via:
  *   /proc/1/root/lib/ld-musl-aarch64.so.1 --library-path /proc/1/root/usr/lib:/proc/1/root/lib
  *
  * Capabilities:
- *   1. ambr            - Live 3GPP 5GSM Session-AMBR (DL/UL Mbps) + 5QI/QCI + DNN via ZTE QMI 0x100 Msg 0x000D
+ *   1. ambr            - Live 3GPP 5GSM Session-AMBR (DL/UL Mbps) + 5QI/QCI + DNN via vendor QMI 0x100 Msg 0x000D
  *                        (plus /proc/1/root/data/logfs/key.log & AT fallback)
  *   2. lock-lte        - 4G LTE Cell Lock (PCI + EARFCN) via QMI NAS Msg 0x00D8
  *   3. unlock-lte      - Clear 4G LTE Cell Lock via QMI NAS Msg 0x00D8
@@ -775,7 +775,7 @@ static int cmd_ambr(void) {
     }
 
     /* NOTE: Never read /proc/1/root/data/logfs/key.log — that static stock-firmware
-     * file belongs to whatever old SIM was booted in ZTE stock OS and causes stale
+     * file belongs to whatever old SIM was booted in stock OS and causes stale
      * QCI/AMBR carry-over across SIM hot-swaps! */
 
     const char *kind = !info.valid || !info.dnn[0] ? "unknown" :
@@ -827,7 +827,7 @@ static int cmd_ca_info(bool dump_raw) {
     uint8_t resp_lte[0x40c];
 
     /* 1. NR5G CA (msg 0x000B, subcmd 0x24 = 36, 139-byte payload at resp + 0x08)
-     * Exact ZTE B31 struct layout (verified against zte_topsw_nwinfo 0x37728 & 0x1e580):
+     * Exact Stock B31 struct layout (verified against zte_topsw_nwinfo 0x37728 & 0x1e580):
      *   0x00: uint32_t pcc_band
      *   0x04: uint32_t pcc_arfcn
      *   0x08: int16_t  pcc_rsrp10, 0x0a: pcc_rsrq10, 0x0c: pcc_sinr10, 0x0e: pcc_rssi10
@@ -906,7 +906,7 @@ static int cmd_ca_info(bool dump_raw) {
     printf("],\"lte_sccs\":[");
 
     /* 2. LTE CA (msg 0x000B, subcmd 0x25 = 37, 181-byte payload at resp + 0x08)
-     * Exact ZTE B31 struct layout (verified against zte_topsw_nwinfo 0x36f74):
+     * Exact Stock B31 struct layout (verified against zte_topsw_nwinfo 0x36f74):
      *   0x00: int32_t  scc_rsrp10[6] (24B, 0.1 dBm)
      *   0x18: int32_t  scc_rsrq10[6] (24B, 0.1 dB)
      *   0x30: int32_t  scc_rssi10[6] (24B, 0.1 dBm)
@@ -990,7 +990,7 @@ static uint32_t infer_nr_band(uint32_t arfcn);
 static uint32_t infer_lte_band(uint32_t earfcn);
 
 static uint32_t nr_band_default_scs_enum(uint32_t band, uint32_t arfcn) {
-    /* Exact ZTE/3GPP band->SCS enum mapping (0=15kHz, 1=30kHz, 2=60kHz, 3=120kHz) */
+    /* Exact vendor/3GPP band->SCS enum mapping (0=15kHz, 1=30kHz, 2=60kHz, 3=120kHz) */
     if (band >= 257) return 3;
     switch (band) {
         case 38: case 39: case 40: case 41: case 46: case 48:
@@ -1120,7 +1120,7 @@ static int cmd_cell_lock_nr(bool lock, uint16_t pci, uint32_t arfcn, uint32_t sc
 
         if (rc == 0 && qres == 0) {
             if (!lock) {
-                /* Match zte_topsw_nwinfo 0x3f80c..0x3f824: also clear ZTE pci_lock_info EFS via 0x000B req_id=0x23 */
+                /* Match zte_topsw_nwinfo 0x3f80c..0x3f824: also clear vendor pci_lock_info EFS via 0x000B req_id=0x23 */
                 QmiContext zte2 = {0};
                 char zerr2[128] = {0};
                 if (open_qmi_service("libzteqmi.so", "zte_qmi_get_service_object_internal_v01",
@@ -1140,7 +1140,7 @@ static int cmd_cell_lock_nr(bool lock, uint16_t pci, uint32_t arfcn, uint32_t sc
         }
     }
 
-    /* Fallback to ZTE vendor QMI (QRTR svc 0x100, msg_id=0x000B, req_id=0x23):
+    /* Fallback to vendor QMI (QRTR svc 0x100, msg_id=0x000B, req_id=0x23):
      * MPSS handler 0xbc6718d0 writes exact 12-byte /nv/item_files/modem/nr5g/RRC/pci_lock_info
      *   { uint32_t pci, uint32_t arfcn, uint16_t scs_enum, uint16_t (band - 1) }
      * for lock, or unlinks pci_lock_info + pci_lock_info_Subscription01 when {1,1,1,1} is passed. */
@@ -4181,7 +4181,7 @@ static void poll_qmi_cell_location(void) {
     pclose(fp);
 }
 
-/* Poll active 5G NR & 4G LTE Carrier Aggregation SCCs via ZTE QMI 0x000B (subcmd 0x24 & 0x25) */
+/* Poll active 5G NR & 4G LTE Carrier Aggregation SCCs via vendor QMI 0x000B (subcmd 0x24 & 0x25) */
 static void poll_zte_ca_sccs(qmi_client_type cli, qmi_client_send_msg_sync_fn fn_send) {
     if (!cli || !fn_send) return;
     uint8_t req[0x408];
@@ -4598,7 +4598,7 @@ static int cmd_stream_neighbors(const char *out_json, const char *active_file, i
     diag_callback_send_data_fn pSendRaw = dh ? (diag_callback_send_data_fn)dlsym(dh, "diag_callback_send_data") : NULL;
     diag_callback_send_data_hdlc_fn pSendHdlc = dh ? (diag_callback_send_data_hdlc_fn)dlsym(dh, "diag_callback_send_data_hdlc") : NULL;
 
-    /* Also open ZTE QMI 0x000B client once for zero-overhead active CA SCell polling */
+    /* Also open vendor QMI 0x000B client once for zero-overhead active CA SCell polling */
     QmiContext zte = {0};
     char zte_err[128] = {0};
     open_qmi_service("libzteqmi.so", "zte_qmi_get_service_object_internal_v01",
@@ -4679,7 +4679,7 @@ static int cmd_stream_neighbors(const char *out_json, const char *active_file, i
     return 0;
 }
 
-/* -------------------- 7b. 4G/5G RRC & NAS signalling capture via ZTE zlog -------------------- */
+/* -------------------- 7b. 4G/5G RRC & NAS signalling capture via vendor zlog -------------------- */
 #define SIG_ZLOG_MAX      0x3f8
 /* DCI records are not constrained by the ZLOG transport's 1016-byte limit. */
 #define SIG_SEGMENT_MAX   4096u
@@ -7544,7 +7544,7 @@ static int cmd_stream_signaling_mode(const char *out_jsonl, const char *status_j
         cap.dci_enabled = sig_dci_start(&dci_ctx, &lsm, &ring, want_rrc, want_nas);
     }
 
-    /* Distinct (log_id, log_type) queries: ZTE log_type=0 reads the single global
+    /* Distinct (log_id, log_type) queries: vendor log_type=0 reads the single global
      * latest slot regardless of log_id; when 4G LTE runs on plaintext DCI we strip
      * LTE IDs from QMI zlog so the 5G global slot is never overwritten by 4G. */
     SigPollPlan plan = sig_poll_plan(want_nr, want_lte && !cap.dci_enabled, want_nas, want_rrc);
@@ -8412,7 +8412,7 @@ int main(int argc, char **argv) {
         return cmd_stream_signaling_mode(argv[2], argv[3], atoi(argv[4]), atoi(argv[5]), cap_id, cap_mode);
     } else if (strcmp(cmd, "nfc-set") == 0 && argc >= 3) {
         bool en = (strcmp(argv[2], "1") == 0 || strcmp(argv[2], "true") == 0);
-        const char *ssid = (argc >= 4) ? argv[3] : "ZTE_U60Pro";
+        const char *ssid = (argc >= 4) ? argv[3] : "Mwrt_U60Pro";
         const char *enc  = (argc >= 5) ? argv[4] : "sae-mixed";
         const char *key  = (argc >= 6) ? argv[5] : "";
         return cmd_nfc_set(en, ssid, enc, key);

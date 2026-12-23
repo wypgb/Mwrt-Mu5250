@@ -8,6 +8,9 @@ boot() {
 }
 
 start() {
+	mkdir -p -m 0755 /tmp/resolv.conf.d 2>/dev/null || :
+	[ -f /tmp/resolv.conf.d/resolv.conf.auto ] || : > /tmp/resolv.conf.d/resolv.conf.auto
+	[ -L /tmp/resolv.conf ] || [ -e /tmp/resolv.conf ] || ln -snf /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf 2>/dev/null || :
 	[ -x /usr/sbin/u60-kmod-ctl ] || return 0
 	/usr/sbin/u60-kmod-ctl load >/tmp/u60-kmods.log 2>&1 || :
 }

@@ -76,6 +76,21 @@ if [ -d /sys/module/wlan ] && [ -n "$CC" ] && [ -x /usr/sbin/u60-ipa-ctl ] && [ 
 fi
 _m2="$(sed -n "/config wifi-iface 'main_2g'/,/^config /s/.*option macaddr '\([^']*\)'.*/\1/p" /proc/1/root/etc/config/wireless 2>/dev/null | head -n 1 | tr 'A-F' 'a-f')"
 _m5="$(sed -n "/config wifi-iface 'main_5g'/,/^config /s/.*option macaddr '\([^']*\)'.*/\1/p" /proc/1/root/etc/config/wireless 2>/dev/null | head -n 1 | tr 'A-F' 'a-f')"
+if [ -z "$_m2" ] || [ -z "$_m5" ]; then
+	_phy_mac="$(tr 'A-F' 'a-f' < "/sys/class/ieee80211/${PHY}/macaddress" 2>/dev/null | tr -d ' \t\r\n' || :)"
+	case "$_phy_mac" in
+		00:00:00:00:00:00|"") ;;
+		[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f]:[0-9a-f][0-9a-f])
+			[ -n "$_m2" ] || _m2="$_phy_mac"
+			if [ -z "$_m5" ]; then
+				_b4="${_phy_mac#??:??:??:}"
+				_b4="${_b4%%:*}"
+				_b4v=$(( (0x$_b4 ^ 0x08) & 0xff ))
+				_m5="$(printf '%s:%02x:%s' "${_phy_mac%%:??:??:??}" "$_b4v" "${_phy_mac#??:??:??:??:}")"
+			fi
+			;;
+	esac
+fi
 [ -n "$_m2" ] || _m2="02:52:50:00:01:fe"
 [ -n "$_m5" ] || _m5="02:52:50:00:02:fe"
 

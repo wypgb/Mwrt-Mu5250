@@ -2,7 +2,7 @@
 /*
  * Qualcomm SDX75 PM7550B + Dual SMB1394 Charge Pumps (PMIC GLINK) &
  * Silergy SY6998 Type-C Powerbank OTG Controller Driver
- * for ZTE U60 Pro (MU5250)
+ * for U60 Pro (MU5250)
  *
  * Exposes:
  *   - /sys/class/power_supply/battery
@@ -87,7 +87,7 @@ enum mu5250_usb_prop {
 	USB_TEMP			= 10,
 	USB_REAL_TYPE			= 11,
 	USB_TYPEC_COMPLIANT		= 12,
-	/* ZTE MU5250 MPSS Dual SMB1394 Master/Slave Charge Pump status IDs */
+	/* MU5250 MPSS Dual SMB1394 Master/Slave Charge Pump status IDs */
 	USB_SMB1394_MASTER_PRESENT	= 14,
 	USB_SMB1394_MASTER_WORK_OK	= 15,
 	USB_SMB1394_SLAVE_PRESENT	= 16,
@@ -948,7 +948,7 @@ static int mu5250_bat_get_prop(struct power_supply *psy,
 	case POWER_SUPPLY_PROP_MODEL_NAME:
 		if (!bc->bat_model[0])
 			mu5250_bc_get_prop(bc, BC_BATTERY_STATUS_GET, BATT_MODEL_NAME);
-		val->strval = bc->bat_model[0] ? bc->bat_model : "ZTE-MU5250-10000mAh";
+		val->strval = bc->bat_model[0] ? bc->bat_model : "MU5250-10000mAh";
 		break;
 	case POWER_SUPPLY_PROP_TIME_TO_FULL_AVG:
 		mu5250_bc_get_prop(bc, BC_BATTERY_STATUS_GET, BATT_TTF_AVG);

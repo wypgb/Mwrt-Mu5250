@@ -1,6 +1,6 @@
 {
 	"luci-app-u60": {
-		"description": "Grant access to ZTE U60 Pro 5G Baseband, Real-time Neighbors, Wi-Fi 7 320MHz, and Screen controls",
+		"description": "Grant access to U60 Pro 5G Baseband, Real-time Neighbors, Wi-Fi 7 320MHz, and Screen controls",
 		"read": {
 			"file": {
 				"/tmp/u60-state.json": [ "read" ],

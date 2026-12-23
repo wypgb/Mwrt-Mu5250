@@ -33,10 +33,21 @@
 	<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 	<meta name="apple-mobile-web-app-capable" content="yes">
 	<meta name="theme-color" content="#f4ece8" id="mwrt-meta-theme">
-	<title>登录 · mwrt (ZTE U60 Pro)</title>
+	<title>登录 · mwrt (U60 Pro)</title>
 	<script>
 		(function() {
 			var root = document.documentElement;
+			var q = window.location.search || '';
+			if (/(?:^\?|&)ui=desktop(?:&|$)/.test(q) || /(?:^\?|&)desktop=1(?:&|$)/.test(q)) {
+				try { localStorage.setItem('mwrt.ui_target', 'desktop'); } catch (e) {}
+				if (window.history && window.history.replaceState) {
+					var cleanQ = q.replace(/^\?(?:ui=desktop|desktop=1)(?:&|$)/, '?').replace(/&(?:ui=desktop|desktop=1)/g, '');
+					if (cleanQ === '?') cleanQ = '';
+					window.history.replaceState(null, '', window.location.pathname + cleanQ + (window.location.hash || ''));
+				}
+			} else if (/(?:^\?|&)ui=auto(?:&|$)/.test(q)) {
+				try { localStorage.removeItem('mwrt.ui_target'); } catch (e) {}
+			}
 			var pref = 'dawn';
 			try {
 				var saved = localStorage.getItem('mwrt.appearance');
@@ -100,7 +111,7 @@
 					</svg>
 				</span>
 				<h1 id="mwrt-login-heading" class="mwrt-login-title">mwrt</h1>
-				<p class="mwrt-login-sub">ZTE U60 Pro (MU5250) · {{ raw_ver }} · {{ short_kernel }}</p>
+				<p class="mwrt-login-sub">U60 Pro (MU5250) · {{ raw_ver }} · {{ short_kernel }}</p>
 			</div>
 
 			<form class="mwrt-login-form" method="post" action="{{ entityencode(http.getenv('REQUEST_URI') ?? '', true) }}">
@@ -163,7 +174,7 @@
 						<input type="checkbox" id="cbi-input-remember" name="luci_remember" value="1" />
 						<span>记住登录状态</span>
 					</label>
-					<a class="mwrt-mobile-link" href="/u60/">移动端面板 ›</a>
+					<a class="mwrt-mobile-link" href="/u60/?ui=mobile">移动端面板 ›</a>
 				</div>
 
 				<button type="submit" class="mwrt-login-submit">

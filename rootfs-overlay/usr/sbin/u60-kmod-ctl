@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-u60-kmod-ctl: Universal 5.15-Baseline Kernel Module Unlock & Safe Loader for ZTE U60 Pro (MU5250)
+u60-kmod-ctl: Universal 5.15-Baseline Kernel Module Unlock & Safe Loader for U60 Pro (MU5250)
 
 Capabilities:
   - `status [--json]` : Inspect active slot, live/on-disk sig_enforce, AVB_LE v3 signature,
@@ -1684,7 +1684,7 @@ def cmd_install_ko(src_path: str, orig_name: str = "") -> dict:
             norm_mod = (mod_name or safe_name[:-3]).replace("-", "_")
 
         if norm_mod in PROTECTED_STOCK_MODULES:
-            raise RuntimeError(f"禁止覆盖高通/中兴核心硬件驱动模块: {norm_mod}")
+            raise RuntimeError(f"禁止覆盖核心硬件驱动模块: {norm_mod}")
 
         os.makedirs(USER_EXTRA_KMOD_DIR, exist_ok=True)
         dst_perm = os.path.join(USER_EXTRA_KMOD_DIR, safe_name)
@@ -1819,7 +1819,7 @@ def cmd_remove_ko(fname: str) -> dict:
 
 
 SDK_BUILD_SH = """#!/usr/bin/env bash
-# ZTE U60 Pro (MU5250 / SDX75 5.15-perf) Automated External .ko Module Builder
+# U60 Pro (MU5250 / SDX75 5.15-perf) Automated External .ko Module Builder
 # Usage (on Ubuntu/Debian Linux, WSL2, or Docker):
 #   ./build-kmod.sh /path/to/your-module-dir
 set -euo pipefail
@@ -1901,7 +1901,7 @@ SDK_EXAMPLE_C = """// SPDX-License-Identifier: GPL-2.0
 
 static int __init hello_u60_init(void)
 {
-    pr_info("u60_demo: Hello from custom external .ko on ZTE U60 Pro!\\n");
+    pr_info("u60_demo: Hello from custom external .ko on U60 Pro!\\n");
     return 0;
 }
 
@@ -1913,12 +1913,12 @@ static void __exit hello_u60_exit(void)
 module_init(hello_u60_init);
 module_exit(hello_u60_exit);
 MODULE_LICENSE("GPL");
-MODULE_DESCRIPTION("Sample out-of-tree kernel module for ZTE U60 Pro");
+MODULE_DESCRIPTION("Sample out-of-tree kernel module for U60 Pro");
 """
 
 
 SDK_MAINLINE_BUILD_SH = """#!/usr/bin/env bash
-# ZTE U60 Pro (MU5250 / SDX75 Mainline Linux __VERMAGIC_REL__) Automated External .ko Builder
+# U60 Pro (MU5250 / SDX75 Mainline Linux __VERMAGIC_REL__) Automated External .ko Builder
 # Usage (on Ubuntu/Debian Linux, WSL2, or Docker):
 #   ./build-kmod.sh /path/to/your-module-dir
 set -euo pipefail

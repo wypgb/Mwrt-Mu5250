@@ -3276,7 +3276,7 @@ def _write_pcapng_epb(out_bin_stream, ts_high, ts_low, frame, orig_len, comment,
 
 
 def export_pcapng(path, out_bin_stream):
-    shb_opts = _pcapng_opt(4, b'ZTE U60 Pro 3GPP Signaling') + struct.pack('<HH', 0, 0)
+    shb_opts = _pcapng_opt(4, b'U60 Pro 3GPP Signaling') + struct.pack('<HH', 0, 0)
     shb_body = struct.pack('<IHHq', 0x1A2B3C4D, 1, 0, -1) + shb_opts
     out_bin_stream.write(_pcapng_block(0x0A0D0D0A, shb_body))
 

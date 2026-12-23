@@ -1894,7 +1894,7 @@ return view.extend({
 					E('div', { 'style': 'margin-top:6px;display:flex;gap:10px;flex-wrap:wrap;' }, [
 						E('a', {
 							'class': 'cbi-button cbi-button-action',
-							'href': '/u60/',
+							'href': '/u60/?ui=mobile',
 							'target': '_blank',
 							'style': 'text-decoration:none;font-weight:700;'
 						}, [ '在新标签页打开 /u60/' ])

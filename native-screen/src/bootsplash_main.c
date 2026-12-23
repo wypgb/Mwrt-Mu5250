@@ -12,7 +12,7 @@
  *      Launched at S03 (~3.5s) when VBUS wakes the SoC from power-off (or when
  *      powering off with USB plugged in). Immediately replaces ABL's empty battery
  *      icon with an animated electric-blue charging battery, live battery %, and
- *      charging status without starting Stock ZTE OS, Wi-Fi, or OpenWrt procd:
+ *      charging status without starting Stock OS, Wi-Fi, or OpenWrt procd:
  *        - Auto-sleeps backlight after 15s (0% CPU poll); short-press Power or
  *          screen tap wakes the charging animation for 15s.
  *        - Unplugging USB cleanly powers off the PMIC within ~1.5s.

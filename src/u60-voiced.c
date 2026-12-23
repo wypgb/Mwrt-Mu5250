@@ -2,7 +2,7 @@
 /*
  * u60-voiced.c - Native Snapdragon X75 (SDXPINN) VoNR/VoLTE/CS Voice Call Daemon,
  *                AudioReach QAHW DSP PCM Bridge, Standard SIP/RTP Registrar & UAS/UAC,
- *                and HTTPS/WSS Browser WebAudio Gateway for ZTE U60 Pro (OpenWrt 25.12.6)
+ *                and HTTPS/WSS Browser WebAudio Gateway for U60 Pro (OpenWrt 25.12.6)
  *
  * Daemon runtime (loads stock AudioReach libqahw.so):
  *   /proc/1/root/lib/ld-musl-aarch64.so.1 --library-path /proc/1/root/usr/lib:/proc/1/root/lib /usr/libexec/u60-voiced
@@ -3878,7 +3878,7 @@ static void sip_send_response_locked(const struct sockaddr_storage *dst, socklen
         "Call-ID: %s\r\n"
         "CSeq: %s\r\n"
         "Contact: <sip:%s@%s:%d>\r\n"
-        "User-Agent: ZTE-U60Pro-OpenWrt/25.12\r\n"
+        "User-Agent: Mwrt-U60Pro/25.12\r\n"
         "%s"
         "%s"
         "Content-Length: %zu\r\n\r\n"

@@ -1,5 +1,5 @@
 #!/bin/sh
-# 5G Data Plane Supervisor for ZTE U60 Pro (B31 / SDXPINN)
+# 5G Data Plane Supervisor for U60 Pro (B31 / SDXPINN)
 # Initializes IPA/RMNET mux channel on cold boot and maintains dual-stack QRTR QMI session.
 set -u
 
@@ -428,6 +428,27 @@ elif [ -s "$APN_CFG" ]; then
 	fi
 fi
 
+# Wait for NAS PS registration before launching WDS start_network so cold-boot RF search
+# never triggers transient QMI CallFailed (14) restart loops.
+nas_wait=0
+nas_logged=0
+while [ "$nas_wait" -lt 25 ]; do
+	if [ -f /data/openwrt-custom/state/mobile-data.disabled ] || [ -f /data/openwrt-custom/state/airplane-mode.enabled ]; then
+		exit 0
+	fi
+	nas_ss="$(qmicli --device=qrtr://3 --nas-get-serving-system 2>/dev/null || :)"
+	if printf '%s\n' "$nas_ss" | grep -q "Registration state: 'registered'"; then
+		break
+	fi
+	if [ "$nas_logged" = "0" ]; then
+		log "Waiting for modem NAS network registration before WDS dial..."
+		nas_logged=1
+	fi
+	nas_wait=$((nas_wait + 1))
+	sleep 1 &
+	wait $! || exit 0
+done
+
 log "Starting u60-qmi-wwan 5G session manager (${COLD_FLAG:-warm} sub=$SUB ep=$EP_IFACE mux=$MUX_ID profile=$PROFILE ip-family=$IP_FAM rx=$RX_PIPE tx=$TX_PIPE)"
 # shellcheck disable=SC2086
 /usr/sbin/u60-qmi-wwan --node=3 --ep-iface="$EP_IFACE" --mux-id="$MUX_ID" --profile="$PROFILE" --subscription="$SUB" \
@@ -436,13 +457,25 @@ log "Starting u60-qmi-wwan 5G session manager (${COLD_FLAG:-warm} sub=$SUB ep=$E
 	$COLD_FLAG --state-file="$STATE_FILE" &
 QMI_PID=$!
 
+dial_backoff_exit() {
+	_bk="$(cat /tmp/run/u60-5g.backoff 2>/dev/null || echo 1)"
+	[ "$_bk" -ge 1 ] 2>/dev/null || _bk=1
+	_nxt=$((_bk * 2))
+	[ "$_nxt" -le 16 ] || _nxt=16
+	printf '%s\n' "$_nxt" > /tmp/run/u60-5g.backoff
+	log "Backing off ${_nxt}s before next WDS dial attempt"
+	sleep "$_nxt" &
+	wait $! || exit 0
+	exit 1
+}
+
 # 4. Wait for READY=1 in state file
 ready=0
 for _i in $(seq 1 60); do
 	if ! kill -0 "$QMI_PID" 2>/dev/null; then
 		log "u60-qmi-wwan exited prematurely during connection setup"
 		wait "$QMI_PID" 2>/dev/null || :
-		exit 1
+		dial_backoff_exit
 	fi
 	if [ -f "$STATE_FILE" ] && grep -q '^READY=1$' "$STATE_FILE" 2>/dev/null; then
 		ready=1
@@ -454,8 +487,10 @@ done
 if [ "$ready" != "1" ]; then
 	log "Timed out waiting for 5G session READY=1"
 	kill -TERM "$QMI_PID" 2>/dev/null || :
-	exit 1
+	dial_backoff_exit
 fi
+
+rm -f /tmp/run/u60-5g.backoff
 
 # shellcheck disable=SC1090
 . "$STATE_FILE"
@@ -479,6 +514,16 @@ if [ "$IP_FAM" = "12" ] || [ "${PDU_TYPE:-}" = "Ethernet" ]; then
 	while ip -6 rule show 2>/dev/null | grep -q 'iif br-lan unreachable'; do
 		ip -6 rule del pref 4200000000 2>/dev/null || break
 	done
+	rm -f /tmp/run/u60-active-pfx64
+	ip -6 -o addr show dev br-lan scope global 2>/dev/null | awk '{print $4}' | while read -r a6; do
+		case "$a6" in
+			fd*|fc*) ;;
+			*) existing="$(/usr/libexec/u60-ipv6-lan-prefix "${a6%/*}" 2>/dev/null || :)"
+			   ip -6 addr replace "$a6" dev br-lan valid_lft 15 preferred_lft 0 noprefixroute 2>/dev/null || :
+			   [ -n "${existing% *}" ] && ip -6 route del "${existing% *}" dev br-lan 2>/dev/null || : ;;
+		esac
+	done
+	[ -x /usr/sbin/u60-ipa-accel ] && /usr/sbin/u60-ipa-accel sync >/dev/null 2>&1 || :
 	/etc/init.d/odhcpd restart >/dev/null 2>&1 || :
 	if [ -x /sbin/udhcpc ] && [ -f /usr/share/udhcpc/default.script ]; then
 		/sbin/udhcpc -i rmnet_eth0 -p /tmp/run/udhcpc-rmnet_eth0.pid \
@@ -488,6 +533,13 @@ if [ "$IP_FAM" = "12" ] || [ "${PDU_TYPE:-}" = "Ethernet" ]; then
 	log "Ethernet PDU session UP on rmnet_eth0 (PDH=${PDH4:-0} mtu=$mtu)"
 else
 ip link set dev rmnet_data0 mtu "$mtu" up
+# Flush any stale IPAv6.0 + WDI3 hardware NAT / routed IPv6 flows from a prior 5G PDU session
+for _wctrl in /sys/kernel/debug/ipa_wdi3_ctrl /proc/1/root/sys/kernel/debug/ipa_wdi3_ctrl; do
+	if [ -w "$_wctrl" ]; then
+		echo clear > "$_wctrl" 2>/dev/null || :
+		break
+	fi
+done
 # Apply sdxpinn dual-stage RPS (8/6), IPAv5.5 hardware offloads (rx-gro-hw, GSO, csum), fq_codel ECN & GRO batching
 [ -x /usr/libexec/u60-perf-tune.sh ] && /usr/libexec/u60-perf-tune.sh runtime >/dev/null 2>&1 || :
 
@@ -555,14 +607,32 @@ if [ -n "${IPV6_ADDR:-}" ]; then
 		while ip -6 rule show 2>/dev/null | grep -q 'iif br-lan unreachable'; do
 			ip -6 rule del pref 4200000000 2>/dev/null || break
 		done
-		# Purge any rotated global IPv6 address on br-lan (keep ULA fd*/fc* and current pfx64)
+		# Deprecate (preferred_lft=0, valid_lft=15s) any rotated global IPv6 prefix on br-lan
+		# BEFORE restarting odhcpd so odhcpd immediately multicasts a flash-renumbering RA telling
+		# Wi-Fi / USB clients to drop dead rotated SLAAC source addresses right away!
+		if [ -f /tmp/run/u60-active-pfx64 ]; then
+			_prev_pfx=""
+			_prev_lan6=""
+			while IFS='=' read -r _pk _pv; do
+				case "$_pk" in
+					PFX64)     _prev_pfx="$_pv" ;;
+					LAN6_ADDR) _prev_lan6="$_pv" ;;
+				esac
+			done < /tmp/run/u60-active-pfx64
+			if [ -n "$_prev_pfx" ] && [ "$_prev_pfx" != "$pfx64" ] && [ -n "$_prev_lan6" ]; then
+				ip -6 addr replace "$_prev_lan6" dev br-lan valid_lft 15 preferred_lft 0 noprefixroute 2>/dev/null || :
+				ip -6 route del "$_prev_pfx" dev br-lan 2>/dev/null || :
+				command -v conntrack >/dev/null 2>&1 && conntrack -D -f ipv6 -s "$_prev_pfx" >/dev/null 2>&1 || :
+			fi
+		fi
 		ip -6 -o addr show dev br-lan scope global 2>/dev/null | awk '{print $4}' | while read -r a6; do
 			case "$a6" in
 				fd*|fc*|"$lan_addr") ;;
 				*) existing="$(/usr/libexec/u60-ipv6-lan-prefix "${a6%/*}" 2>/dev/null)" || continue
 				   if [ "${existing% *}" != "$pfx64" ]; then
-					   ip -6 addr del "$a6" dev br-lan 2>/dev/null || :
+					   ip -6 addr replace "$a6" dev br-lan valid_lft 15 preferred_lft 0 noprefixroute 2>/dev/null || :
 					   ip -6 route del "${existing% *}" dev br-lan 2>/dev/null || :
+					   command -v conntrack >/dev/null 2>&1 && conntrack -D -f ipv6 -s "${existing% *}" >/dev/null 2>&1 || :
 				   fi ;;
 			esac
 		done
@@ -584,14 +654,19 @@ if [ -n "${IPV6_ADDR:-}" ]; then
 			ip link set dev "$_bp" up 2>/dev/null || :
 		done
 		[ "$(uci -q get u60_wifi.repeater.enabled 2>/dev/null)" != "1" ] && [ -d /sys/class/net/wlan0 ] && ip link set dev wlan0 master br-lan 2>/dev/null || :
-		ip -6 addr replace "$lan_addr" dev br-lan 2>/dev/null || :
+		ip -6 addr replace "$lan_addr" dev br-lan valid_lft 3600 preferred_lft 1800 2>/dev/null || :
 		ip -6 route replace "$pfx64" dev br-lan metric 128 2>/dev/null || :
+		printf 'PFX64=%s\nWAN6=%s\nLAN6_ADDR=%s\n' "$pfx64" "$IPV6_ADDR" "$lan_addr" > /tmp/run/u60-active-pfx64
+		[ -x /usr/sbin/u60-ipa-accel ] && /usr/sbin/u60-ipa-accel sync >/dev/null 2>&1 || :
 		/etc/init.d/odhcpd restart >/dev/null 2>&1 || :
 		log "IPv6 configured: WAN ${IPV6_ADDR}/128 gw ${IPV6_GW:-none}, LAN SLAAC $pfx64"
+	else
+		rm -f /tmp/run/u60-active-pfx64
+		[ -x /usr/sbin/u60-ipa-accel ] && /usr/sbin/u60-ipa-accel sync >/dev/null 2>&1 || :
 	fi
 else
-	# Carrier PDU is IPv4-only (e.g. CMHK roaming): purge any stale global IPv6 routes/prefixes
-	# so LAN/Wi-Fi clients never blackhole dual-stack traffic over dead IPv6.
+	# Carrier PDU is IPv4-only (e.g. CMHK roaming): deprecate any stale global IPv6 routes/prefixes
+	# so LAN/Wi-Fi clients immediately drop dead IPv6 SLAAC and never blackhole dual-stack traffic.
 	ip -6 route del default dev rmnet_data0 2>/dev/null || :
 	ip -6 addr flush dev rmnet_data0 scope global 2>/dev/null || :
 	old_pfx="$(uci -q get network.lan.ip6prefix 2>/dev/null || :)"
@@ -620,16 +695,32 @@ else
 		ip link set dev "$_bp" up 2>/dev/null || :
 	done
 	[ "$(uci -q get u60_wifi.repeater.enabled 2>/dev/null)" != "1" ] && [ -d /sys/class/net/wlan0 ] && ip link set dev wlan0 master br-lan 2>/dev/null || :
+	if [ -f /tmp/run/u60-active-pfx64 ]; then
+		_prev_pfx=""
+		_prev_lan6=""
+		while IFS='=' read -r _pk _pv; do
+			case "$_pk" in
+				PFX64)     _prev_pfx="$_pv" ;;
+				LAN6_ADDR) _prev_lan6="$_pv" ;;
+			esac
+		done < /tmp/run/u60-active-pfx64
+		if [ -n "$_prev_lan6" ]; then
+			ip -6 addr replace "$_prev_lan6" dev br-lan valid_lft 15 preferred_lft 0 noprefixroute 2>/dev/null || :
+			[ -n "$_prev_pfx" ] && ip -6 route del "$_prev_pfx" dev br-lan 2>/dev/null || :
+		fi
+		rm -f /tmp/run/u60-active-pfx64
+	fi
 	ip -6 -o addr show dev br-lan scope global 2>/dev/null | awk '{print $4}' | while read -r a6; do
 		case "$a6" in
 			fd*|fc*) ;;
 			*) existing="$(/usr/libexec/u60-ipv6-lan-prefix "${a6%/*}" 2>/dev/null || :)"
-			   ip -6 addr del "$a6" dev br-lan 2>/dev/null || :
+			   ip -6 addr replace "$a6" dev br-lan valid_lft 15 preferred_lft 0 noprefixroute 2>/dev/null || :
 			   [ -n "${existing% *}" ] && ip -6 route del "${existing% *}" dev br-lan 2>/dev/null || : ;;
 		esac
 	done
+	[ -x /usr/sbin/u60-ipa-accel ] && /usr/sbin/u60-ipa-accel sync >/dev/null 2>&1 || :
 	/etc/init.d/odhcpd restart >/dev/null 2>&1 || :
-	log "Carrier session is IPv4-only (PDH6=0); cleared stale global IPv6 routes/SLAAC"
+	log "Carrier session is IPv4-only (PDH6=0); deprecated stale global IPv6 routes/SLAAC"
 fi
 
 # Update upstream DNS resolv.conf.5g and resolv.conf.auto (preserving active Wi-Fi Repeater DNS if connected)
@@ -641,8 +732,15 @@ fi
 } > "/tmp/resolv.conf.d/resolv.conf.5g"
 if ! grep -q '^# u60-repeater$' "$RESOLV_AUTO" 2>/dev/null; then
 	cp -f "/tmp/resolv.conf.d/resolv.conf.5g" "$RESOLV_AUTO"
+	killall -HUP dnsmasq 2>/dev/null || :
 fi
 fi # end non-Ethernet L3 IP configuration
+
+/etc/init.d/firewall reload >/dev/null 2>&1 || :
+[ -x /usr/sbin/u60-ipa-accel ] && /usr/sbin/u60-ipa-accel sync >/dev/null 2>&1 || :
+if [ -n "${CUR_IPA_IFIDX:-}" ] && [ "$CUR_IPA_IFIDX" != "0" ]; then
+	printf '%s\n' "$CUR_DPM_KEY" > /tmp/run/u60-dpm.ifindex 2>/dev/null || :
+fi
 
 # Signal u60-modemd to refresh QCI / AMBR / SIM / WAN state immediately on PDU session up
 : > /tmp/.u60-force-slow 2>/dev/null || :
@@ -655,14 +753,51 @@ if [ -f /tmp/run/u60-post-ssr ]; then
 fi
 
 # Supervise resident u60-qmi-wwan + zero-overhead passive cellular data-stall watchdog:
-#   - 0 probe packets & 0 RRC wakeups whenever rx_packets advances OR device is idle (<8 TX pkts/15s)
-#   - Only probes directly over rmnet_data0 when active TX sees 0 RX progress, recycling stuck PDU after 3 strikes
+#   - 0 probe packets, 0 PCIe BAR0 reads & 0 RRC wakeups whenever RX advances OR device is idle (<4 TX pkts/10s)
+#   - WDI3-aware: checks hardware DL counters before probing so hardware-offloaded streams never false-trigger
+#   - Probes real upstream DNS/Anycast (never local /30 or unpingable carrier GW) with independent IPv4/IPv6 checks
+read_wdi3_dl_pkts() {
+	for _ws in /sys/kernel/debug/ipa_wdi3_stats /proc/1/root/sys/kernel/debug/ipa_wdi3_stats; do
+		if [ -r "$_ws" ]; then
+			awk '
+				/^hw_fnr_dl_v4_offload:/ { sub(/pkts=/, "", $2); dl4=$2 }
+				/^hw_fnr_dl_v6_offload:/ { sub(/pkts=/, "", $2); dl6=$2 }
+				END { printf "%.0f\n", (dl4+0)+(dl6+0) }
+			' "$_ws" 2>/dev/null && return 0
+		fi
+	done
+	echo 0
+}
+
+run_direct_ping() {
+	if [ -x /usr/libexec/u60-qmi-diag ]; then
+		run_qmi_diag run-direct ping "$@"
+	else
+		ping "$@"
+	fi
+}
+
+recycle_qmi_session() {
+	log "$1"
+	rm -f /tmp/run/u60-dpm.ifindex
+	kill -TERM "$QMI_PID" 2>/dev/null || :
+	wait "$QMI_PID" 2>/dev/null || :
+	rm -f "$STATE_FILE"
+	: > /tmp/.u60-force-slow 2>/dev/null || :
+	exit 1
+}
+
 prev_rx="$(cat "/sys/class/net/$WAN_DEV/statistics/rx_packets" 2>/dev/null || echo 0)"
 prev_tx="$(cat "/sys/class/net/$WAN_DEV/statistics/tx_packets" 2>/dev/null || echo 0)"
+prev_hw_rx="$(read_wdi3_dl_pkts)"
 stall_strikes=0
+v6_stall_strikes=0
+idle_ticks=0
+lft_ticks=0
+v6_degraded=0
 
 while kill -0 "$QMI_PID" 2>/dev/null; do
-	sleep 15 &
+	sleep 10 &
 	SLP_PID=$!
 	wait "$SLP_PID" 2>/dev/null || :
 	SLP_PID=""
@@ -670,19 +805,25 @@ while kill -0 "$QMI_PID" 2>/dev/null; do
 
 	# If MPSS underwent an SSR recovery ($WAN_DEV disappeared when rmnet_ipa0 reset), recycle immediately
 	if [ ! -d "/sys/class/net/$WAN_DEV" ] || [ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null)" != "running" ]; then
-		log "Detected MPSS SSR / $WAN_DEV reset; recycling u60-qmi-wwan to re-establish 5G session"
-		rm -f /tmp/run/u60-modem-opt.done /tmp/run/u60-dpm.ifindex
+		rm -f /tmp/run/u60-modem-opt.done
 		: > /tmp/run/u60-post-ssr
-		kill -TERM "$QMI_PID" 2>/dev/null || :
-		wait "$QMI_PID" 2>/dev/null || :
-		rm -f "$STATE_FILE"
-		: > /tmp/.u60-force-slow 2>/dev/null || :
-		exit 1
+		recycle_qmi_session "Detected MPSS SSR / $WAN_DEV reset; recycling u60-qmi-wwan to re-establish 5G session"
 	fi
 
 	# Skip L3 public-DNS ping watchdog on L2 Ethernet PDU sessions (may carry private/non-IP L2 traffic)
 	if [ "$IP_FAM" = "12" ]; then
 		continue
+	fi
+
+	# Renew finite SLAAC address lifetimes on br-lan every 60s while IPv6 bearer is healthy
+	lft_ticks=$((lft_ticks + 1))
+	if [ "$lft_ticks" -ge 6 ]; then
+		lft_ticks=0
+		if [ "$v6_degraded" = "0" ] && [ -n "${IPV6_ADDR:-}" ] && ! grep -q '"active":true' /tmp/run/u60-repeater.json 2>/dev/null; then
+			_l6="$(/usr/libexec/u60-ipv6-lan-prefix "$IPV6_ADDR" 2>/dev/null || :)"
+			_la="${_l6#* }"
+			[ -n "$_la" ] && ip -6 addr replace "$_la" dev br-lan valid_lft 3600 preferred_lft 1800 2>/dev/null || :
+		fi
 	fi
 
 	cur_rx="$(cat /sys/class/net/rmnet_data0/statistics/rx_packets 2>/dev/null || echo 0)"
@@ -692,48 +833,131 @@ while kill -0 "$QMI_PID" 2>/dev/null; do
 	prev_rx="$cur_rx"
 	prev_tx="$cur_tx"
 
-	if [ "$drx" -gt 0 ] || [ "$dtx" -lt 8 ] || \
+	if [ "$drx" -gt 0 ]; then
+		idle_ticks=0
+		stall_strikes=0
+		v6_stall_strikes=0
+		continue
+	fi
+
+	if [ "$dtx" -lt 4 ] || \
 	   [ -f /tmp/u60-nbr-sweep ] || \
 	   [ -f /data/openwrt-custom/state/airplane-mode.enabled ] || \
 	   [ -f /data/openwrt-custom/state/mobile-data.disabled ] || \
 	   grep -q '^# u60-repeater$' "$RESOLV_AUTO" 2>/dev/null; then
+		idle_ticks=$((idle_ticks + 1))
 		stall_strikes=0
+		v6_stall_strikes=0
 		continue
 	fi
 
-	# Active TX (>=8 pkts) with 0 RX in last 15s: send 1 lightweight direct WAN probe bypassing WAN
-	probe_ok=0
-	for _pt in "${IPV4_GW:-}" 223.5.5.5 119.29.29.29; do
-		[ -n "$_pt" ] || continue
-		if run_qmi_diag run-direct ping -4 -I rmnet_data0 -c 1 -W 2 "$_pt" >/dev/null 2>&1; then
-			probe_ok=1
-			break
-		fi
-	done
-	if [ "$probe_ok" != "1" ] && [ -n "${IPV6_ADDR:-}" ]; then
-		if run_qmi_diag run-direct ping -6 -I rmnet_data0 -c 1 -W 2 "${IPV6_GW:-2400:3200::1}" >/dev/null 2>&1; then
-			probe_ok=1
-		fi
+	cur_hw_rx="$(read_wdi3_dl_pkts)"
+	dhw_rx=$((cur_hw_rx - prev_hw_rx))
+	prev_hw_rx="$cur_hw_rx"
+	if [ "$dhw_rx" -gt 0 ]; then
+		idle_ticks=0
+		stall_strikes=0
+		v6_stall_strikes=0
+		continue
+	fi
+
+	# Active TX (>=4 pkts) with 0 software & 0 WDI3 HW RX: probe real upstream resolvers directly on rmnet_data0
+	v4_need=0
+	v4_ok=0
+	if [ -n "${IPV4_ADDR:-}" ]; then
+		v4_need=1
+		for _pt4 in "${IPV4_DNS1:-}" 223.5.5.5 119.29.29.29; do
+			[ -n "$_pt4" ] && [ "$_pt4" != "0.0.0.0" ] || continue
+			if run_direct_ping -4 -I rmnet_data0 -c 1 -W 1 "$_pt4" >/dev/null 2>&1; then
+				v4_ok=1
+				break
+			fi
+		done
+	fi
+
+	v6_need=0
+	v6_ok=0
+	if [ "$v6_degraded" = "0" ] && [ -n "${IPV6_ADDR:-}" ] && ! grep -q '"active":true' /tmp/run/u60-repeater.json 2>/dev/null; then
+		v6_need=1
+		for _pt6 in "${IPV6_DNS1:-}" 2400:3200::1 2402:4e00::; do
+			[ -n "$_pt6" ] && [ "$_pt6" != "::" ] || continue
+			if run_direct_ping -6 -I rmnet_data0 -c 1 -W 1 "$_pt6" >/dev/null 2>&1; then
+				v6_ok=1
+				break
+			fi
+		done
 	fi
 
 	post_rx="$(cat /sys/class/net/rmnet_data0/statistics/rx_packets 2>/dev/null || echo 0)"
-	if [ "$probe_ok" = "1" ] || [ "$post_rx" -gt "$cur_rx" ]; then
-		prev_rx="$post_rx"
-		prev_tx="$(cat /sys/class/net/rmnet_data0/statistics/tx_packets 2>/dev/null || echo "$cur_tx")"
+	prev_rx="$post_rx"
+	prev_tx="$(cat /sys/class/net/rmnet_data0/statistics/tx_packets 2>/dev/null || echo "$cur_tx")"
+	prev_hw_rx="$(read_wdi3_dl_pkts)"
+
+	if { [ "$v4_need" = "0" ] || [ "$v4_ok" = "1" ]; } && \
+	   { [ "$v6_need" = "0" ] || [ "$v6_ok" = "1" ]; }; then
+		idle_ticks=0
 		stall_strikes=0
+		v6_stall_strikes=0
 		continue
 	fi
 
-	stall_strikes=$((stall_strikes + 1))
-	log "Passive watchdog: 0 RX on rmnet_data0 despite active TX (strike ${stall_strikes}/3)"
-	if [ "$stall_strikes" -ge 3 ]; then
-		log "Confirmed silent cellular PDU data stall; recycling u60-qmi-wwan for clean session"
-		rm -f /tmp/run/u60-dpm.ifindex
-		kill -TERM "$QMI_PID" 2>/dev/null || :
-		wait "$QMI_PID" 2>/dev/null || :
-		rm -f "$STATE_FILE"
-		: > /tmp/.u60-force-slow 2>/dev/null || :
-		exit 1
+	# Case 1: Total WAN stall (or IPv4 bearer dead when IPv4 is active)
+	if { [ "$v4_need" = "1" ] && [ "$v4_ok" = "0" ] && { [ "$v6_need" = "0" ] || [ "$v6_ok" = "0" ]; }; } || \
+	   { [ "$v4_need" = "0" ] && [ "$v6_need" = "1" ] && [ "$v6_ok" = "0" ]; }; then
+		if [ "$post_rx" -gt "$cur_rx" ]; then
+			idle_ticks=0
+			stall_strikes=0
+			continue
+		fi
+		# Fast-wake recovery: after >=5 min of complete idle (idle_ticks >= 30), confirm once after 2s
+		# so waking up Wi-Fi after hours of idle recovers a dead UPF tunnel in ~12s instead of >60s!
+		if [ "$idle_ticks" -ge 30 ]; then
+			sleep 2
+			_wake_ok=0
+			[ "$v4_need" = "1" ] && run_direct_ping -4 -I rmnet_data0 -c 1 -W 1 223.5.5.5 >/dev/null 2>&1 && _wake_ok=1
+			[ "$_wake_ok" = "0" ] && [ "$v6_need" = "1" ] && run_direct_ping -6 -I rmnet_data0 -c 1 -W 1 2400:3200::1 >/dev/null 2>&1 && _wake_ok=1
+			if [ "$_wake_ok" = "0" ]; then
+				recycle_qmi_session "Confirmed post-idle cellular PDU tunnel stall; recycling u60-qmi-wwan immediately"
+			fi
+			idle_ticks=0
+			stall_strikes=0
+			continue
+		fi
+		stall_strikes=$((stall_strikes + 1))
+		log "Passive watchdog: 0 upstream response on rmnet_data0 despite active TX (strike ${stall_strikes}/2)"
+		if [ "$stall_strikes" -ge 2 ]; then
+			recycle_qmi_session "Confirmed silent cellular PDU data stall; recycling u60-qmi-wwan for clean session"
+		fi
+		continue
+	fi
+
+	# Case 2: Dual-stack partial failure (one family healthy, the other family dead)
+	v6_stall_strikes=$((v6_stall_strikes + 1))
+	if [ "$v6_stall_strikes" -ge 2 ]; then
+		_now_s="$(cut -d. -f1 /proc/uptime 2>/dev/null || echo 0)"
+		_last_part="$(cat /tmp/run/u60-partial-redial.ts 2>/dev/null || echo 0)"
+		if [ "$_last_part" = "0" ] || [ $((_now_s - _last_part)) -ge 600 ]; then
+			printf '%s\n' "$_now_s" > /tmp/run/u60-partial-redial.ts
+			recycle_qmi_session "Dual-stack partial bearer stall (v4_ok=$v4_ok v6_ok=$v6_ok); refreshing QMI WDS session"
+		elif [ "$v4_ok" = "1" ] && [ "$v6_ok" = "0" ]; then
+			# Carrier IPv6 upstream remains unreachable even after fresh redial while IPv4 is healthy:
+			# deprecate LAN SLAAC IPv6 and drop IPv6 default route so dual-stack apps use healthy IPv4 cleanly.
+			v6_degraded=1
+			v6_stall_strikes=0
+			ip -6 route del default dev rmnet_data0 2>/dev/null || :
+			rm -f /tmp/run/u60-active-pfx64
+			ip -6 -o addr show dev br-lan scope global 2>/dev/null | awk '{print $4}' | while read -r a6; do
+				case "$a6" in
+					fd*|fc*) ;;
+					*) existing="$(/usr/libexec/u60-ipv6-lan-prefix "${a6%/*}" 2>/dev/null || :)"
+					   ip -6 addr replace "$a6" dev br-lan valid_lft 15 preferred_lft 0 noprefixroute 2>/dev/null || :
+					   [ -n "${existing% *}" ] && ip -6 route del "${existing% *}" dev br-lan 2>/dev/null || : ;;
+				esac
+			done
+			[ -x /usr/sbin/u60-ipa-accel ] && /usr/sbin/u60-ipa-accel sync >/dev/null 2>&1 || :
+			/etc/init.d/odhcpd restart >/dev/null 2>&1 || :
+			log "IPv6 upstream unreachable after refresh while IPv4 is healthy; deprecated LAN SLAAC IPv6 to prevent dual-stack blackhole"
+		fi
 	fi
 done
 

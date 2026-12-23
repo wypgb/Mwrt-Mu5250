@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * ZTE U60 Pro (MU5250 / SDX75 + WCN7850) Native IPAv6.0 + GSIv5.0 WDI3_V2 Offload
+ * U60 Pro (MU5250 / SDX75 + WCN7850) Native IPAv6.0 + GSIv5.0 WDI3_V2 Offload
  *
  * Stage 1:
  *  - Dual-SMMU page-refcounted IOVA mirroring (WCN7850 PCIe SID 0x801 -> IPA WLAN SID 0x421)
@@ -50,6 +50,7 @@
 #include <linux/vmalloc.h>
 #include <linux/workqueue.h>
 #include <linux/xarray.h>
+#include <net/addrconf.h>
 #include <net/cfg80211.h>
 #include <net/flow_offload.h>
 #include <net/ipv6.h>
@@ -629,7 +630,7 @@ static struct {
 	struct u60_ul_flow_entry ul_v6_flows[U60_WDI3_MAX_UL_V6_FLOWS];
 
 	struct work_struct peer_purge_work;
-	u8 purge_mac[ETH_ALEN];
+	bool purge_all_peers;
 	bool purge_pending;
 
 	/* Stage 3: DDR IPv4 Hardware NAT + AP DL 802.3 Routes + QMI 0x37 + TC_SETUP_FT */
@@ -2136,6 +2137,9 @@ static int u60_nat_table_dma_one_locked(struct ipa *ipa, u8 tbl_type,
 	return 0;
 }
 
+static void u60_wdi3_teardown_bi_conn_hw_locked(struct u60_bi_conn_entry *c,
+						bool *out_need_commit);
+
 static int u60_wdi3_ensure_nat_init_locked(struct ipa *ipa, u32 pub_ip_h)
 {
 	const struct ipa_mem *pdn_mem;
@@ -2172,6 +2176,24 @@ static int u60_wdi3_ensure_nat_init_locked(struct ipa *ipa, u32 pub_ip_h)
 
 	if (g_wdi3.nat_hw_ready && g_wdi3.nat_pub_ip_h == pub_ip_h)
 		return 0;
+
+	if (g_wdi3.nat_hw_ready && g_wdi3.nat_pub_ip_h != pub_ip_h) {
+		u32 k;
+
+		for (k = 0; k < U60_WDI3_MAX_BI_CONNS; k++) {
+			if (g_wdi3.bi_conns[k].slot_used &&
+			    !g_wdi3.bi_conns[k].is_ipv6) {
+				if (g_wdi3.bi_conns[k].hw_installed) {
+					g_wdi3.bi_conns[k].nat_abs_idx = 0;
+					g_wdi3.bi_conns[k].indx_abs_idx = 0;
+					u60_wdi3_teardown_bi_conn_hw_locked(
+						&g_wdi3.bi_conns[k], NULL);
+				}
+				memset(&g_wdi3.bi_conns[k], 0,
+				       sizeof(g_wdi3.bi_conns[k]));
+			}
+		}
+	}
 
 	/* Initialize or re-initialize (on WAN IP change) DDR NAT & PDN[0] */
 	memset(g_wdi3.nat_virt, 0, U60_NAT_DMA_BYTES);
@@ -2973,12 +2995,15 @@ static int u60_wdi3_install_bi_conn_hw_locked(struct u60_bi_conn_entry *c,
 			for (k = 0; k < U60_WDI3_MAX_BI_CONNS; k++) {
 				if (k != slot_idx &&
 				    g_wdi3.bi_conns[k].slot_used &&
-				    g_wdi3.bi_conns[k].hw_installed &&
 				    !g_wdi3.bi_conns[k].is_ipv6) {
-					g_wdi3.bi_conns[k].nat_abs_idx = 0;
-					g_wdi3.bi_conns[k].indx_abs_idx = 0;
-					u60_wdi3_teardown_bi_conn_hw_locked(
-						&g_wdi3.bi_conns[k], NULL);
+					if (g_wdi3.bi_conns[k].hw_installed) {
+						g_wdi3.bi_conns[k].nat_abs_idx = 0;
+						g_wdi3.bi_conns[k].indx_abs_idx = 0;
+						u60_wdi3_teardown_bi_conn_hw_locked(
+							&g_wdi3.bi_conns[k], NULL);
+					}
+					memset(&g_wdi3.bi_conns[k], 0,
+					       sizeof(g_wdi3.bi_conns[k]));
 				}
 			}
 		}
@@ -3067,6 +3092,52 @@ static void u60_apply_mangle32(u8 *buf, size_t buf_len, u32 offset,
 	memcpy(&cur, buf + offset, 4);
 	cur = (cur & mask) | (val & ~mask);
 	memcpy(buf + offset, &cur, 4);
+}
+
+static bool u60_wdi3_is_valid_lan_ipv6(const struct in6_addr *sta_ip6)
+{
+	struct net_device *ndev;
+	struct inet6_dev *idev;
+	struct inet6_ifaddr *ifp;
+	int atype;
+	bool ok = false;
+
+	if (!sta_ip6)
+		return false;
+
+	atype = ipv6_addr_type(sta_ip6);
+	if (!(atype & IPV6_ADDR_UNICAST) || (atype & IPV6_ADDR_LINKLOCAL) ||
+	    (sta_ip6->s6_addr[0] & 0xfe) == 0xfc)
+		return false;
+
+	rcu_read_lock();
+	for_each_netdev_rcu(&init_net, ndev) {
+		if (strcmp(ndev->name, "br-lan") != 0 ||
+		    !(ndev->flags & IFF_UP))
+			continue;
+		idev = __in6_dev_get(ndev);
+		if (!idev)
+			break;
+		list_for_each_entry_rcu(ifp, &idev->addr_list, if_list) {
+			int ptype = ipv6_addr_type(&ifp->addr);
+
+			if (!(ptype & IPV6_ADDR_UNICAST) ||
+			    (ptype & IPV6_ADDR_LINKLOCAL) ||
+			    (ifp->addr.s6_addr[0] & 0xfe) == 0xfc)
+				continue;
+			if (ifp->flags & (IFA_F_DEPRECATED | IFA_F_TENTATIVE))
+				continue;
+			if (ifp->prefix_len > 0 && ifp->prefix_len <= 64 &&
+			    ipv6_prefix_equal(&ifp->addr, sta_ip6,
+					      ifp->prefix_len)) {
+				ok = true;
+				break;
+			}
+		}
+		break;
+	}
+	rcu_read_unlock();
+	return ok;
 }
 
 static int u60_wdi3_tc_ft_replace(struct net_device *dev,
@@ -3195,6 +3266,8 @@ static int u60_wdi3_tc_ft_replace(struct net_device *dev,
 			target_ip6 = v6_m.key->dst;
 			priv_port = ports.key->src;
 			target_port = ports.key->dst;
+			if (!u60_wdi3_is_valid_lan_ipv6(&sta_ip6))
+				return -EOPNOTSUPP;
 		}
 	} else if (u60_wdi3_is_wan_ndev(dev) &&
 		   u60_wdi3_is_wlan_ap_ndev(out_dev, wlan_bssid)) {
@@ -3217,6 +3290,8 @@ static int u60_wdi3_tc_ft_replace(struct net_device *dev,
 			sta_ip6 = v6_m.key->dst;
 			target_port = ports.key->src;
 			priv_port = ports.key->dst;
+			if (!u60_wdi3_is_valid_lan_ipv6(&sta_ip6))
+				return -EOPNOTSUPP;
 		}
 	} else {
 		return -EOPNOTSUPP;
@@ -3552,7 +3627,6 @@ EXPORT_SYMBOL_GPL(ipa_u60_wdi3_net_setup_tc);
 
 static void u60_wdi3_peer_purge_work_fn(struct work_struct *work)
 {
-	u8 mac[ETH_ALEN];
 	bool purge_all = false, changed = false, bi_changed = false;
 	unsigned long flags;
 	u32 i;
@@ -3562,8 +3636,8 @@ static void u60_wdi3_peer_purge_work_fn(struct work_struct *work)
 		spin_unlock_irqrestore(&g_wdi3.mac_lock, flags);
 		return;
 	}
-	ether_addr_copy(mac, g_wdi3.purge_mac);
-	purge_all = is_zero_ether_addr(mac);
+	purge_all = g_wdi3.purge_all_peers;
+	g_wdi3.purge_all_peers = false;
 	g_wdi3.purge_pending = false;
 	spin_unlock_irqrestore(&g_wdi3.mac_lock, flags);
 
@@ -3572,7 +3646,8 @@ static void u60_wdi3_peer_purge_work_fn(struct work_struct *work)
 		if (!g_wdi3.ul_v4_flows[i].active)
 			continue;
 		if (purge_all ||
-		    ether_addr_equal(g_wdi3.ul_v4_flows[i].spec.sta_mac, mac)) {
+		    (!is_zero_ether_addr(g_wdi3.ul_v4_flows[i].spec.sta_mac) &&
+		     !u60_wdi3_has_authorized_peer_mac(g_wdi3.ul_v4_flows[i].spec.sta_mac))) {
 			u60_accum_and_free_flow_cnt_locked(g_wdi3.ipa,
 							   g_wdi3.ul_v4_flows[i].cnt_id,
 							   false);
@@ -3586,7 +3661,8 @@ static void u60_wdi3_peer_purge_work_fn(struct work_struct *work)
 		if (!g_wdi3.ul_v6_flows[i].active)
 			continue;
 		if (purge_all ||
-		    ether_addr_equal(g_wdi3.ul_v6_flows[i].spec.sta_mac, mac)) {
+		    (!is_zero_ether_addr(g_wdi3.ul_v6_flows[i].spec.sta_mac) &&
+		     !u60_wdi3_has_authorized_peer_mac(g_wdi3.ul_v6_flows[i].spec.sta_mac))) {
 			u60_accum_and_free_flow_cnt_locked(g_wdi3.ipa,
 							   g_wdi3.ul_v6_flows[i].cnt_id,
 							   true);
@@ -3601,12 +3677,13 @@ static void u60_wdi3_peer_purge_work_fn(struct work_struct *work)
 
 		if (!c->slot_used)
 			continue;
-		if (purge_all || ether_addr_equal(c->sta_mac, mac)) {
+		if (purge_all ||
+		    (c->dl_seen && !u60_wdi3_has_authorized_peer_mac(c->sta_mac))) {
 			if (c->hw_installed) {
 				u60_wdi3_teardown_bi_conn_hw_locked(c, &bi_changed);
 				changed = true;
 			}
-			c->slot_used = false;
+			memset(c, 0, sizeof(*c));
 		}
 	}
 	if (changed && g_wdi3.ipa && g_wdi3.pipes_active && !g_wdi3.pm_suspending)
@@ -4263,7 +4340,7 @@ void ipa_u60_wdi3_unregister_wlan(void *priv)
 		g_wdi3.vdevs[i].valid = false;
 	for (i = 0; i < U60_WDI3_MAX_PEERS; i++)
 		g_wdi3.peers[i].valid = false;
-	memset(g_wdi3.purge_mac, 0, ETH_ALEN);
+	g_wdi3.purge_all_peers = true;
 	g_wdi3.purge_pending = true;
 	spin_unlock_irqrestore(&g_wdi3.mac_lock, flags);
 	schedule_work(&g_wdi3.peer_purge_work);
@@ -4318,7 +4395,7 @@ void ipa_u60_wdi3_unregister_vdev(u8 vdev_id)
 		if (g_wdi3.peers[i].valid && g_wdi3.peers[i].vdev_id == vdev_id)
 			WRITE_ONCE(g_wdi3.peers[i].valid, false);
 	}
-	memset(g_wdi3.purge_mac, 0, ETH_ALEN);
+	g_wdi3.purge_all_peers = true;
 	g_wdi3.purge_pending = true;
 	spin_unlock_irqrestore(&g_wdi3.mac_lock, flags);
 
@@ -4347,17 +4424,26 @@ void ipa_u60_wdi3_sync_peer(u8 vdev_id, u16 peer_id, u16 ast_hash,
 		return;
 
 	spin_lock_irqsave(&g_wdi3.mac_lock, flags);
+	if (!add) {
+		bool removed = false;
+
+		for (i = 0; i < U60_WDI3_MAX_PEERS; i++) {
+			if (g_wdi3.peers[i].valid &&
+			    ether_addr_equal(g_wdi3.peers[i].mac, sta_mac)) {
+				WRITE_ONCE(g_wdi3.peers[i].valid, false);
+				removed = true;
+			}
+		}
+		if (removed)
+			g_wdi3.purge_pending = true;
+		spin_unlock_irqrestore(&g_wdi3.mac_lock, flags);
+		if (removed)
+			schedule_work(&g_wdi3.peer_purge_work);
+		return;
+	}
 	for (i = 0; i < U60_WDI3_MAX_PEERS; i++) {
 		if (g_wdi3.peers[i].valid &&
 		    ether_addr_equal(g_wdi3.peers[i].mac, sta_mac)) {
-			if (!add) {
-				WRITE_ONCE(g_wdi3.peers[i].valid, false);
-				ether_addr_copy(g_wdi3.purge_mac, sta_mac);
-				g_wdi3.purge_pending = true;
-				spin_unlock_irqrestore(&g_wdi3.mac_lock, flags);
-				schedule_work(&g_wdi3.peer_purge_work);
-				return;
-			}
 			free_idx = i;
 			break;
 		}
@@ -4950,7 +5036,8 @@ static ssize_t u60_wdi3_ctrl_write(struct file *file, const char __user *ubuf,
 				if (g_wdi3.bi_conns[i].hw_installed)
 					u60_wdi3_teardown_bi_conn_hw_locked(
 						&g_wdi3.bi_conns[i], &bi_changed);
-				g_wdi3.bi_conns[i].slot_used = false;
+				memset(&g_wdi3.bi_conns[i], 0,
+				       sizeof(g_wdi3.bi_conns[i]));
 			}
 		}
 		g_wdi3.active_ul_v4_cnt = 0;
@@ -4960,6 +5047,8 @@ static ssize_t u60_wdi3_ctrl_write(struct file *file, const char __user *ubuf,
 		if (bi_changed)
 			schedule_work(&g_wdi3.qmi_dl_work);
 		mutex_unlock(&g_wdi3.lock);
+		if (bi_changed)
+			flush_work(&g_wdi3.qmi_dl_work);
 		return ret ? ret : (ssize_t)count;
 	}
 

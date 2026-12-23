@@ -1,5 +1,5 @@
 #!/bin/sh
-# Runtime Environment & AudioReach / Modem Voice NV Manager for ZTE U60 Pro (SDX75 / B31)
+# Runtime Environment & AudioReach / Modem Voice NV Manager for U60 Pro (SDX75 / B31)
 set -u
 
 STATE_DIR="/data/openwrt-custom/state"
@@ -26,7 +26,7 @@ x509_extensions = v3_req
 prompt = no
 
 [req_dn]
-CN = ZTE U60 Pro
+CN = U60 Pro
 O = U60 OpenWrt
 
 [v3_req]

@@ -1,7 +1,7 @@
 #!/bin/sh
-# Safe hardware poweroff wrapper for OpenWrt 25.12.6 subreaper userspace on ZTE U60 Pro (B31).
+# Safe hardware poweroff wrapper for OpenWrt 25.12.6 subreaper userspace on U60 Pro (B31).
 # Symmetrically holds dummy_vote_for_reboot wakelock, enforces single-entry anti-crash lock, stops WDS 5G cleanly,
-# saves battery %, flushes ZTE fuel-gauge state, records off-mode charging intent, and triggers ZTE PMIC poweroff.
+# saves battery %, flushes stock fuel-gauge state, records off-mode charging intent, and triggers PMIC poweroff.
 
 trap '' HUP INT TERM
 

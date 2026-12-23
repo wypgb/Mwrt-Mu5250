@@ -1018,6 +1018,10 @@ a:hover {
    6. Modals (Spotlight Quick-Jump ⌘K, Device Telemetry, Wi-Fi QR Share)
    ========================================================================== */
 
+body.mwrt-modal-open {
+	overflow: hidden !important;
+}
+
 .mwrt-modal-backdrop {
 	position: fixed;
 	inset: 0;
@@ -1029,6 +1033,7 @@ a:hover {
 	background: rgba(15, 23, 42, 0.24);
 	-webkit-backdrop-filter: blur(6px);
 	backdrop-filter: blur(6px);
+	overscroll-behavior: contain;
 	opacity: 0;
 	pointer-events: none;
 	transition: opacity 0.18s ease;
@@ -1038,13 +1043,18 @@ a:hover {
 	pointer-events: auto;
 }
 .mwrt-modal-dialog {
+	display: flex;
+	flex-direction: column;
 	width: 100%;
 	max-width: 520px;
+	max-height: calc(100vh - 10vh - 24px);
+	max-height: calc(100dvh - 10dvh - 24px);
 	border-radius: 24px;
 	border: 1px solid var(--mw-glass-border);
 	background: var(--mw-glass-strong);
 	box-shadow: var(--mw-pop-shadow);
 	overflow: hidden;
+	overscroll-behavior: contain;
 	transform: translateY(8px) scale(0.98);
 	transition: transform 0.22s var(--mw-ease);
 }
@@ -1053,6 +1063,7 @@ a:hover {
 }
 
 .mwrt-spot-head {
+	flex: none;
 	display: flex;
 	align-items: center;
 	gap: 10px;
@@ -1084,11 +1095,15 @@ a:hover {
 	font-weight: 600;
 }
 .mwrt-spot-list {
+	flex: 1 1 auto;
+	min-height: 0;
 	max-height: 360px;
 	margin: 0;
 	padding: 8px;
 	list-style: none;
 	overflow-y: auto;
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior: contain;
 }
 .mwrt-spot-item {
 	display: flex;
@@ -1146,6 +1161,7 @@ a:hover {
 
 /* Telemetry & QR Modal Body */
 .mwrt-dialog-head {
+	flex: none;
 	display: flex;
 	align-items: center;
 	justify-content: space-between;
@@ -1178,6 +1194,12 @@ a:hover {
 	height: 14px;
 }
 .mwrt-dialog-body {
+	flex: 1 1 auto;
+	min-height: 0;
+	overflow-y: auto;
+	-webkit-overflow-scrolling: touch;
+	overscroll-behavior: contain;
+	touch-action: pan-y;
 	padding: 18px 20px 20px;
 }
 .mwrt-tel-grid {
@@ -2511,6 +2533,21 @@ body.modal-overlay-active #modal_overlay {
 	}
 	.mwrt-tel-grid {
 		grid-template-columns: minmax(0, 1fr);
+	}
+	.mwrt-modal-backdrop {
+		padding: max(14px, env(safe-area-inset-top)) 12px max(14px, env(safe-area-inset-bottom));
+		align-items: center;
+	}
+	.mwrt-modal-dialog {
+		max-height: calc(100vh - 28px);
+		max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 28px);
+	}
+	.mwrt-dialog-foot {
+		flex-wrap: wrap;
+	}
+	.mwrt-dialog-foot .mwrt-pill-btn {
+		flex: 1 1 auto;
+		justify-content: center;
 	}
 	.table {
 		display: block;

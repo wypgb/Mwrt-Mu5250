@@ -96,7 +96,7 @@ return baseclass.extend({
 			E('div', { 'style': 'display:flex;gap:8px;flex-wrap:wrap;' }, [
 				E('a', {
 					'class': 'cbi-button cbi-button-action',
-					'href': '/u60/',
+					'href': '/u60/?ui=mobile',
 					'target': '_blank',
 					'style': 'text-decoration:none;font-weight:600;'
 				}, [ '移动端控制台' ]),

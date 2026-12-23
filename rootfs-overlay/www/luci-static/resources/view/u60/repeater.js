@@ -83,7 +83,7 @@ return view.extend({
 			[ '上游 DNS 服务器', rep.dns || '--' ],
 			[ '中继累计流量', rep.enabled ? ('↓ ' + fmtBytes(rep.rx_bytes) + ' / ↑ ' + fmtBytes(rep.tx_bytes)) : '0 B' ],
 			[ '本机无线热点接口', rep.enabled
-				? ('wlan2 · ' + (apBand === '6g' ? '6 GHz' : (apBand === '2g' ? '2.4 GHz' : '5 GHz')) + ' (' + (apRadio.ssid || 'ZTE_U60Pro') + (apRadio.active ? ' · 运行中' : ' · 启动中') + ')')
+				? ('wlan2 · ' + (apBand === '6g' ? '6 GHz' : (apBand === '2g' ? '2.4 GHz' : '5 GHz')) + ' (' + (apRadio.ssid || 'Mwrt_U60Pro') + (apRadio.active ? ' · 运行中' : ' · 启动中') + ')')
 				: '双频 AP 并发模式' ],
 			[ '上游节点 BSSID', rep.bssid || (rep.cfg_bssid ? ('已指定 ' + rep.cfg_bssid) : '自动漫游') ]
 		];

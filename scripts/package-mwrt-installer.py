@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """
-Packages the distributable ZTE U60 Pro (MU5250) Mwrt 7.3.9 Dual-Slot Stock-OS Installer:
+Packages the distributable U60 Pro (MU5250) Mwrt 7.3.9 Dual-Slot Stock-OS Installer:
   - release/mwrt-u60pro-7.3.9-installer.tar.gz
   - release/mwrt-u60pro-7.3.9-installer.tar.gz.sha256
   - release/u60-install.sh
@@ -17,6 +17,7 @@ import os
 import pathlib
 import stat
 import sys
+import struct
 import tarfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -30,7 +31,7 @@ CUSTOM_BIN_MAP = {
     "usr/sbin/u60-ipa-ctl": BIN_DIR / "u60-ipa-ctl",
     "usr/sbin/u60-nas-ctl": BIN_DIR / "u60-nas-ctl",
     "usr/sbin/u60-sim": BIN_DIR / "u60-sim",
-    "usr/sbin/u60-lpac": BIN_DIR / "u60-lpac",
+    "usr/libexec/u60-lpac": BIN_DIR / "u60-lpac",
     "usr/sbin/u60-screen-ui": BIN_DIR / "u60-screen-ui",
     "usr/sbin/u60-bootsplash": BIN_DIR / "u60-bootsplash",
     "usr/libexec/u60-qmi-diag": BIN_DIR / "u60-qmi-diag",
@@ -75,6 +76,19 @@ def read_member_bytes(sp: pathlib.Path) -> bytes:
     if data[:2] == b"#!":
         data = data.replace(b"\r\n", b"\n")
     return data
+
+
+def verify_aarch64_elf_bytes(label: str, data: bytes) -> None:
+    hdr = data[:20]
+    if len(hdr) < 20 or hdr[:6] != b"\x7fELF\x02\x01":
+        raise ValueError(
+            f"{label} is not a 64-bit little-endian ELF executable/shared object (head={hdr[:8].hex(' ')})"
+        )
+    e_type, e_machine = struct.unpack_from("<HH", hdr, 16)
+    if e_machine != 183 or e_type not in (2, 3):
+        raise ValueError(
+            f"{label} has unexpected ELF type={e_type} machine={e_machine} (expected ET_EXEC/ET_DYN aarch64=183)"
+        )
 
 
 def add_bytes(tf: tarfile.TarFile, name: str, data: bytes, mode: int = 0o755) -> None:
@@ -187,7 +201,7 @@ def main() -> None:
                             ti.size = len(data)
                             if m.mode & 0o7000:
                                 print(f"WARN: stripping setuid/setgid/sticky bits from {rel}: {oct(m.mode)}", file=sys.stderr)
-                            ti.mode = m.mode & 0o777
+                            ti.mode = (m.mode & 0o777) & ~0o022
                             tf.addfile(ti, io.BytesIO(data))
                         else:
                             print(f"WARN: skipping special tar entry (hardlink/device/etc): {m.name} type={m.type!r}", file=sys.stderr)
@@ -222,16 +236,20 @@ def main() -> None:
                 for rel, bp in sorted(CUSTOM_BIN_MAP.items()):
                     if not bp.is_file():
                         raise FileNotFoundError(f"Missing required binary: {bp}")
+                    raw_bin = bp.read_bytes()
+                    verify_aarch64_elf_bytes(str(bp), raw_bin)
                     arc = f"rootfs/{rel}"
                     ensure_parents(tf, arc)
-                    add_bytes(tf, arc, bp.read_bytes(), 0o755)
+                    add_bytes(tf, arc, raw_bin, 0o755)
                     emitted.add(arc)
 
                 for rel, bp in sorted(OPTIONAL_BIN_MAP.items()):
                     if bp.is_file():
+                        raw_bin = bp.read_bytes()
+                        verify_aarch64_elf_bytes(str(bp), raw_bin)
                         arc = f"rootfs/{rel}"
                         ensure_parents(tf, arc)
-                        add_bytes(tf, arc, bp.read_bytes(), 0o755)
+                        add_bytes(tf, arc, raw_bin, 0o755)
                         emitted.add(arc)
 
                 sig_zip = os.environ.get("U60_SIGNALING_RUNTIME_ZIP", "")
@@ -243,10 +261,15 @@ def main() -> None:
 
                 # 4. Top-level Dual-Slot & Fastboot tools + signed Mwrt 7.3.9 boot.img
                 add_bytes(tf, "bin/u60-bootctl", read_member_bytes(BOOT_DUAL_DIR / "u60-bootctl"), 0o755)
-                add_bytes(tf, "bin/unshare", (BIN_DIR / "unshare").read_bytes(), 0o755)
-                add_bytes(tf, "bin/u60-bootsplash", (BIN_DIR / "u60-bootsplash").read_bytes(), 0o755)
-                add_bytes(tf, "bin/libu60_stock_hook.so", (BIN_DIR / "libu60_stock_hook.so").read_bytes(), 0o755)
-                add_bytes(tf, "bin/u60-slot-a-fastboot-patch", (BIN_DIR / "u60-slot-a-fastboot-patch").read_bytes(), 0o755)
+                for top_arc, top_bp in (
+                    ("bin/unshare", BIN_DIR / "unshare"),
+                    ("bin/u60-bootsplash", BIN_DIR / "u60-bootsplash"),
+                    ("bin/libu60_stock_hook.so", BIN_DIR / "libu60_stock_hook.so"),
+                    ("bin/u60-slot-a-fastboot-patch", BIN_DIR / "u60-slot-a-fastboot-patch"),
+                ):
+                    top_bytes = top_bp.read_bytes()
+                    verify_aarch64_elf_bytes(str(top_bp), top_bytes)
+                    add_bytes(tf, top_arc, top_bytes, 0o755)
                 add_bytes(tf, "boot/decide-boot.sh", read_member_bytes(BOOT_DUAL_DIR / "decide-boot.sh"), 0o755)
                 add_bytes(tf, "boot/rc.common.wrapper", read_member_bytes(BOOT_DUAL_DIR / "rc.common.wrapper"), 0o755)
                 add_bytes(tf, "boot/mwrt-7.3.9-boot.img", pathlib.Path(args.boot_img).read_bytes(), 0o644)

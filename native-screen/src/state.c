@@ -223,7 +223,7 @@ void state_wifi_band_qr(const u60_state_t *s, int band_idx, char *out, size_t ca
 {
     if (band_idx < 0 || band_idx > 2) band_idx = 0;
     const char *ssid = s->wf_ssid[band_idx][0] ? s->wf_ssid[band_idx] :
-                       (s->primary_ssid[0] ? s->primary_ssid : "ZTE_U60Pro");
+                       (s->primary_ssid[0] ? s->primary_ssid : "Mwrt_U60Pro");
     const char *key  = s->wf_key[band_idx][0] ? s->wf_key[band_idx] : s->primary_key;
     const char *enc  = s->wf_enc[band_idx];
     const char *t = (!strcmp(enc, "none")) ? "nopass" : ((!strcmp(enc, "sae")) ? "SAE" : "WPA");
@@ -241,7 +241,7 @@ static void build_wifi_qr_payload(u60_state_t *s)
 {
     int idx = s->wf_en[1] ? 1 : (s->wf_en[2] ? 2 : 0);
     snprintf(s->primary_ssid, sizeof(s->primary_ssid), "%s",
-             s->wf_ssid[idx][0] ? s->wf_ssid[idx] : "ZTE_U60Pro");
+             s->wf_ssid[idx][0] ? s->wf_ssid[idx] : "Mwrt_U60Pro");
     snprintf(s->primary_key, sizeof(s->primary_key), "%s", s->wf_key[idx]);
     state_wifi_band_qr(s, idx, s->qr_payload, sizeof(s->qr_payload));
 }
@@ -318,7 +318,7 @@ void state_init(u60_state_t *s)
     snprintf(s->wan_ipv4, sizeof(s->wan_ipv4), "--");
     snprintf(s->power_mode, sizeof(s->power_mode), "battery");
     snprintf(s->wifi_country, sizeof(s->wifi_country), "US");
-    snprintf(s->primary_ssid, sizeof(s->primary_ssid), "ZTE_U60Pro");
+    snprintf(s->primary_ssid, sizeof(s->primary_ssid), "Mwrt_U60Pro");
     snprintf(s->pin_code, sizeof(s->pin_code), "0000");
     s->quota_gb = 200;
     s->reset_day = 1;
@@ -1712,7 +1712,7 @@ int state_poll(u60_state_t *s, uint32_t now_ms)
         }
     }
 
-    /* Extra battery health (SOH) & real ZTE cycle count:
+    /* Extra battery health (SOH) & real battery cycle count:
      * Seed once from sysfs at startup; subsequent updates arrive via /tmp/u60-state.json (every 10 min)
      * so zte_battery_show_charging_cycles_record() never spams KERN_INFO into dmesg on 1s UI ticks! */
     static int s_bat_meta_seeded = 0;
@@ -2773,7 +2773,7 @@ void state_load_demo(u60_state_t *s)
     s->wf_en[1] = 1; s->wf_up[1] = 1; s->wf_ch[1] = 149; s->wf_bw[1] = 160; s->wf_txp[1] = 22;
     s->wf_en[2] = 0; s->wf_up[2] = 0; s->wf_ch[2] = 37;  s->wf_bw[2] = 320; s->wf_txp[2] = 22;
     for (int i = 0; i < 3; i++) {
-        snprintf(s->wf_ssid[i], sizeof(s->wf_ssid[i]), "ZTE_U60Pro");
+        snprintf(s->wf_ssid[i], sizeof(s->wf_ssid[i]), "Mwrt_U60Pro");
         snprintf(s->wf_key[i], sizeof(s->wf_key[i]), "12345678");
         snprintf(s->wf_enc[i], sizeof(s->wf_enc[i]), "sae-mixed");
     }

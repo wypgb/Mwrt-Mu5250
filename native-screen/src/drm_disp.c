@@ -11,8 +11,10 @@
 #include "drm_uapi.h"
 #include "devui_config.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -244,6 +246,45 @@ fail:
     return -1;
 }
 
+static void signal_bootsplash_handoff(int sig)
+{
+    char self_comm[32] = "";
+    int sfd = open("/proc/self/comm", O_RDONLY | O_CLOEXEC);
+    if (sfd >= 0) {
+        ssize_t sn = read(sfd, self_comm, sizeof(self_comm) - 1);
+        close(sfd);
+        if (sn > 0)
+            self_comm[sn] = '\0';
+    }
+    if (strncmp(self_comm, "u60-bootsplash", 14) == 0)
+        return;
+
+    DIR *dp = opendir("/proc");
+    if (!dp)
+        return;
+    pid_t self = getpid();
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        char *end = NULL;
+        long pid = strtol(de->d_name, &end, 10);
+        if (pid <= 1 || !end || *end != '\0' || (pid_t)pid == self)
+            continue;
+        char cpath[64], comm[32];
+        snprintf(cpath, sizeof(cpath), "/proc/%ld/comm", pid);
+        int fd = open(cpath, O_RDONLY | O_CLOEXEC);
+        if (fd < 0)
+            continue;
+        ssize_t n = read(fd, comm, sizeof(comm) - 1);
+        close(fd);
+        if (n <= 0)
+            continue;
+        comm[n] = '\0';
+        if (strncmp(comm, "u60-bootsplash", 14) == 0)
+            (void)kill((pid_t)pid, sig);
+    }
+    closedir(dp);
+}
+
 int drm_disp_activate(drm_disp_t *d)
 {
     if (!d || d->fd < 0 || !d->fb)
@@ -253,8 +294,8 @@ int drm_disp_activate(drm_disp_t *d)
     uint32_t conn = d->connector_id;
     int rc = -1;
 
-    /* Retry briefly if previous owner (u60-bootsplash) is in the middle of DROP_MASTER */
-    for (int tries = 0; tries < 15; tries++) {
+    /* Coordinate DRM master handoff from u60-bootsplash up to 4.0s (160 * 25ms) */
+    for (int tries = 0; tries < 160; tries++) {
         (void)xioctl(d->fd, DRM_IOCTL_SET_MASTER, NULL);
         memset(&set, 0, sizeof(set));
         set.set_connectors_ptr = (uint64_t)(uintptr_t)&conn;
@@ -269,6 +310,12 @@ int drm_disp_activate(drm_disp_t *d)
         }
         if (errno != EACCES && errno != EBUSY)
             break;
+        if (tries == 0 || tries == 20)
+            signal_bootsplash_handoff(SIGUSR1);
+        else if (tries == 60)
+            signal_bootsplash_handoff(SIGTERM);
+        else if (tries == 100)
+            signal_bootsplash_handoff(SIGKILL);
         usleep(25000);
     }
     if (rc < 0) {

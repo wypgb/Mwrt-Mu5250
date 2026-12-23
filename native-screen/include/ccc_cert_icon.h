@@ -1,4 +1,4 @@
-/* Auto-extracted 8-bit alpha mask from stock ZTE MU5250 zte_topsw_devui (lv_img_dsc_t @ 0xe60c00, 77x60) */
+/* Auto-extracted 8-bit alpha mask from stock MU5250 zte_topsw_devui (lv_img_dsc_t @ 0xe60c00, 77x60) */
 #ifndef U60_CCC_CERT_ICON_H
 #define U60_CCC_CERT_ICON_H
 #include <stdint.h>

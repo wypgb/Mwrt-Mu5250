@@ -1,6 +1,6 @@
 #!/bin/sh
-# A/B Dual-Slot Boot Controller for ZTE U60 Pro (MU5250)
-#   Slot A (0 / _a) = Pure Stock ZTE OS (Linux 5.15)
+# A/B Dual-Slot Boot Controller for U60 Pro (MU5250)
+#   Slot A (0 / _a) = Pure Stock OS (Linux 5.15)
 #   Slot B (1 / _b) = Mwrt (Mainline Linux 7.3.9 + OpenWrt 25.12.6)
 set -eu
 
@@ -191,7 +191,7 @@ sync_battery_for_stock() {
 switch_to_slot_b_mwrt() {
 	rm -f "$CUSTOM_BASE/DISABLE" "$STATE_DIR/poweroff_charger_once"
 	echo "0" > "$FAIL_FILE"
-	# Keep Slot A anchored as 100% Pure Stock ZTE OS even if ABL ever rolls back to Slot A
+	# Keep Slot A anchored as 100% Pure Stock OS even if ABL ever rolls back to Slot A
 	echo "stock" > "$MODE_FILE"
 	sync_battery_for_mwrt
 	# Note: VoNR EFS/NV unlock (set-voice-nv 1) is applied asynchronously on Mwrt boot
@@ -269,7 +269,7 @@ switch_to_slot_a_stock() {
 		exit 1
 	fi
 	sync
-	echo "Activated Slot A (_a = Pure Stock ZTE B31) for next boot."
+	echo "Activated Slot A (_a = Pure Stock B31) for next boot."
 	show_status
 }
 

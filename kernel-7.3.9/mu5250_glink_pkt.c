@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * Qualcomm SDX75 G-Link RPMSG Packet Character Device Driver
- * for ZTE U60 Pro (MU5250)
+ * for U60 Pro (MU5250)
  *
  * Exposes standard /dev/{at_mdm0,at_mdm1,at_mdm2,smd7,smd11,smd21,smd22,
  * smdcntl0,smdcntl1,smdcntl8} character devices over mainline rpmsg channels
@@ -381,5 +381,5 @@ static int __init mu5250_gpkt_init(void)
 }
 device_initcall(mu5250_gpkt_init);
 
-MODULE_DESCRIPTION("Qualcomm SDX75 G-Link Packet Character Driver for ZTE MU5250");
+MODULE_DESCRIPTION("Qualcomm SDX75 G-Link Packet Character Driver for MU5250");
 MODULE_LICENSE("GPL");

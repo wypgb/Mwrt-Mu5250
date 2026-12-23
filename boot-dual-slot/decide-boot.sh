@@ -1,5 +1,5 @@
 #!/bin/sh
-# Early boot decision evaluator for ZTE U60 Pro (B31) Custom OpenWrt 25.12.6 takeover.
+# Early boot decision evaluator for U60 Pro (B31) Custom OpenWrt 25.12.6 takeover.
 # Invoked once per boot right after /etc overlay and /data are mounted at S03.
 set -u
 umask 022
@@ -62,7 +62,7 @@ start_stock_ssr_guard() {
 					;;
 			esac
 		fi
-		# If Stock ZTE booted in legacy 0x0016 factory DIAG USB mode, switch to native Stock GSI CDC-ECM (0x19d2:0x1405)
+		# If Stock OS booted in legacy 0x0016 factory DIAG USB mode, switch to native Stock GSI CDC-ECM (0x19d2:0x1405)
 		# so macOS/Linux/iOS hosts immediately get 192.168.0.1 USB networking on Pure Stock Slot A.
 		for _uwait in 1 2 3 4 5 6 7 8 9 10; do
 			_cur_pid="$(cat /sys/kernel/config/usb_gadget/g1/idProduct 2>/dev/null || :)"
@@ -130,7 +130,7 @@ install_stock_devui_hook() {
 	mkdir -p "$_hdir" 2>/dev/null || return 0
 
 	# Intercept legacy factory 0x0016 DIAG USB requests from zte_ubus_bsp_usb (zwrt_bsp_usb.mode='factory')
-	# in RAM and redirect them to Stock ZTE's native IPA GSI CDC-ECM (0x19d2:0x1405) so macOS/Linux/iOS
+	# in RAM and redirect them to Stock native IPA GSI CDC-ECM (0x19d2:0x1405) so macOS/Linux/iOS
 	# always get 192.168.0.1 USB networking on Pure Stock Slot A while Windows RNDIS (0x1403) passes through.
 	if [ -x /sbin/usb/compositions/usb_switch ] && [ ! -e "$_hdir/usb_switch.orig" ]; then
 		: > "$_hdir/usb_switch.orig"
@@ -140,9 +140,17 @@ install_stock_devui_hook() {
 if [ ! -f /tmp/u60-allow-diag-usb ]; then
 	case "${2:-}:${3:-}" in
 		0x0016:*|0x16:*|16:*|22:*|*:*diag*)
-			[ -f /sys/class/android_usb/android0/usb_op ] && echo 2 > /sys/class/android_usb/android0/usb_op 2>/dev/null || :
-			export from_adb="${from_adb:-y}"
-			exec /tmp/.u60-stock-ui/usb_switch.orig "0x19d2" "0x1405" "ecm" "${4:-MU5250}"
+			# USB-debug compositions include diag *and* ffs (ADB), e.g. rndis_gsi,diag,serial,modem,mass_storage,ffs,dpl,qdss.
+			# Redirecting them to the ECM-only 0x1405 hides ADB, so let requests that ask for ffs/adb reach stock usb_switch.
+			case "${3:-}" in
+				*ffs*|*adb*)
+					;;
+				*)
+					[ -f /sys/class/android_usb/android0/usb_op ] && echo 2 > /sys/class/android_usb/android0/usb_op 2>/dev/null || :
+					export from_adb="${from_adb:-y}"
+					exec /tmp/.u60-stock-ui/usb_switch.orig "0x19d2" "0x1405" "ecm" "${4:-MU5250}"
+					;;
+			esac
 			;;
 	esac
 fi
@@ -260,8 +268,8 @@ start_bootsplash() {
 # 4. Native Off-Mode Battery Charging (Qualcomm PMIC CBLPWR / Poweroff-with-USB):
 #    On SDX75 + PMK8550, plugging in USB while powered off (or powering off while USB VBUS is attached)
 #    wakes the kernel with zte-power event_power_on_event=2 / boot=0x2.
-#    NEVER boot Stock ZTE OS here (which takes ~22s and conflicts with OpenWrt Thin_UI=0 VoNR NV)!
-#    Instead, keep DECISION=custom (skipping all 75 Stock ZTE daemons, Wi-Fi, and OpenWrt procd),
+#    NEVER boot Stock OS here (which takes ~22s and conflicts with OpenWrt Thin_UI=0 VoNR NV)!
+#    Instead, keep DECISION=custom (skipping all 75 Stock OS daemons, Wi-Fi, and OpenWrt procd),
 #    preserve `boot_mode` & `boot_fail_count` untouched on disk, and immediately launch our native
 #    40 FPS electric-blue charging battery animator (`u60-bootsplash --charger`) right at S03 (~4.0s)!
 _pon_ev="$(tr -d ' \t\r\n' < /sys/class/power/zte_power/event_power_on_event 2>/dev/null || :)"

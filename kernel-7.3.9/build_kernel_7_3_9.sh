@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # ==============================================================================
-# Build Mainline Linux 7.3.9 + Mwrt 25.12.6 Boot Image for ZTE U60 Pro (MU5250)
+# Build Mainline Linux 7.3.9 + Mwrt 25.12.6 Boot Image for U60 Pro (MU5250)
 #
 # Usage (Ubuntu 22.04 / 24.04 with clang / lld / llvm):
 #   ./kernel-7.3.9/build_kernel_7_3_9.sh prod
@@ -27,7 +27,7 @@ if [ ! -f "$KDIR/fw/ath12k/WCN7850/hw2.0/amss.bin" ] || \
     cat >&2 <<'EOF'
 ERROR: Missing factory WCN7850 firmware/calibration files in kernel-7.3.9/fw_raw/ and kernel-7.3.9/fw/.
 This repository contains pure source code only. Please extract the factory wireless
-firmware from your own ZTE U60 Pro (Stock ZTE OS) once before compiling:
+firmware from your own U60 Pro (Stock OS) once before compiling:
 
   ./scripts/extract-stock-firmware.sh root@192.168.0.1
 EOF

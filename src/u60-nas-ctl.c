@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * u60-nas-ctl.c - Official libqmi-glib QRTR NAS Mode & Band Lock + Carrier Aggregation & WMS SMS helper
- *                 for ZTE U60 Pro (SDX75 / B31)
+ *                 for U60 Pro (SDX75 / B31)
  *
  * Subcommands:
  *   u60-nas-ctl set-mode <auto|5g_4g|5g_sa|4g_only>
