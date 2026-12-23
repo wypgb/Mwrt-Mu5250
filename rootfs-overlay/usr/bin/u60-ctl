@@ -126,7 +126,7 @@ function savePlmnJob(job) {
 function plmnScanStatus(scan) {
 	let st = safe_json_obj(fs.readfile(STATE_JSON));
 	let modem = st.modem || {};
-	let slot = modem.current_sim || st.current_sim || 'external';
+	let slot = modem.current_sim || st.current_sim || 'unknown';
 	let selection = plmnJob();
 	let items = (!scan.slot || scan.slot == slot) && type(scan.items) == 'array' ? scan.items : [];
 	for (let item in items)
@@ -341,7 +341,7 @@ function selectRatMode(mode) {
 }
 
 function selectPlmn(request) {
-	let slot = sh('/usr/sbin/u60-sim current') || 'external';
+	let slot = sh('/usr/sbin/u60-sim current') || 'unknown';
 	if (request.slot && slot != request.slot)
 		return { ok: false, error: 'sim_changed' };
 	if (slot != 'internal' && slot != 'external')

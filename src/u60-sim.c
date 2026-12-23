@@ -218,11 +218,38 @@ static int request(struct modem *m, unsigned id, const uint8_t *payload, size_t 
     return request_result(m, id, payload, len, s, NULL);
 }
 
+/* The supervisor removes the state file before dialing. A ready but
+ * unbound session is not evidence for either slot. */
+static const char *wds_card(FILE *fp)
+{
+    char line[256];
+    const char *card = NULL;
+    bool ready = false;
+    while (fgets(line, sizeof(line), fp)) {
+        if (!strcmp(line, "READY=1\n")) ready = true;
+        if (strncmp(line, "WDS_SUBSCRIPTION=", sizeof("WDS_SUBSCRIPTION=") - 1)) continue;
+        if (card) return "unknown";
+        if (!strcmp(line, "WDS_SUBSCRIPTION=1\n")) card = names[EXTERNAL];
+        else if (!strcmp(line, "WDS_SUBSCRIPTION=2\n")) card = names[INTERNAL];
+        else card = "unknown";
+    }
+    if (ferror(fp)) return "unknown";
+    return ready ? (card ? card : "unknown") : NULL;
+}
+
 static const char *current_card(const struct status *s)
 {
     const char *selected = state(s);
     if (strcmp(selected, "both")) return selected;
 
+    FILE *fp = fopen("/tmp/run/u60-5g.env", "r");
+    if (fp) {
+        const char *live = wds_card(fp);
+        fclose(fp);
+        if (live) return live;
+    }
+
+    /* Before dialing, use the modem's default data subscription. */
     struct modem dsd = { .fd = -1 };
     uint32_t dds = 0;
     selected = "unknown";

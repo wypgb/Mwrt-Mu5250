@@ -299,10 +299,12 @@ let prev_rx = null, prev_tx = null, prev_net_ms = 0;
 let prev_cpu_total = 0, prev_cpu_idle = 0;
 let prev_iccid = null;
 let g_sim_ef_ticks = 0;
-let prev_sim_session = null;
 let prev_current_sim = null;
 let sim_session = 'unknown';
-let current_sim = 'external';
+// A dual-SIM modem can report both cards present while the active data
+// subscription is temporarily unavailable. Keep that state explicit so the
+// UI and EF readers never silently attribute the session to slot 1.
+let current_sim = 'unknown';
 let has_external_sim = true;
 let has_internal_sim = false;
 let ext_sim_ready = false, int_sim_ready = false;
@@ -477,13 +479,14 @@ function decode_iccid_bcd(bytes) {
 }
 
 function active_sim_slot_name() {
-	if (current_sim == 'internal' || sim_session == 'internal') return 'internal';
-	return 'external';
+	if (current_sim == 'internal' || current_sim == 'external') return current_sim;
+	return '';
 }
 
 function read_sim_ef(name) {
 	if (sim_session != 'external' && sim_session != 'internal' && sim_session != 'both') return [];
 	let slot = active_sim_slot_name();
+	if (!slot) return [];
 	let raw = sh(`/usr/sbin/u60-nas-ctl uim-read-ef ${slot} ${name}`);
 	return match(raw, /^([0-9a-f]{2})+$/i) ? hex_to_bytes(raw) : [];
 }
@@ -606,9 +609,9 @@ function poll_sim_hotswap() {
 		return false; // transient lock/QRTR busy: retry next tick without disrupting data
 	}
 	sim_session      = sj.session;
-	current_sim      = (sj.current == 'external' || sj.current == 'internal' || sj.current == 'none')
-	                   ? sj.current
-	                   : ((sim_session == 'both') ? 'external' : sim_session);
+	current_sim = sim_session == 'both'
+		? ((sj.current == 'external' || sj.current == 'internal') ? sj.current : 'unknown')
+		: sim_session;
 	has_external_sim = !!sj.has_external;
 	has_internal_sim = !!sj.has_internal;
 	ext_card_state   = int(sj.ext_card ?? (has_external_sim ? 1 : 0));
@@ -616,9 +619,14 @@ function poll_sim_hotswap() {
 	ext_sim_ready    = !!sj.ext_ready;
 	int_sim_ready    = !!sj.int_ready;
 
-	let changed = (prev_sim_session != null && prev_sim_session != sim_session) ||
-	              (prev_current_sim != null && prev_current_sim != current_sim);
-	prev_sim_session = sim_session;
+	// Losing DDS briefly, or inserting/removing the idle card, is not a
+	// data SIM switch. Keep the last confirmed slot for the next poll.
+	if (current_sim == 'unknown') {
+		clear_sim_session_cache('initializing');
+		prev_iccid = null;
+		return false;
+	}
+	let changed = prev_current_sim != null && prev_current_sim != current_sim;
 	prev_current_sim = current_sim;
 	if (changed) {
 		prev_iccid = '';

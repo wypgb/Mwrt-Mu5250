@@ -2589,16 +2589,16 @@
 
       const hasIntSim = !!(m.has_internal_sim || st.has_internal_sim);
       const hasExtSim = (m.has_external_sim != null) ? !!m.has_external_sim : (st.has_external_sim !== false);
-      const curSim = m.current_sim || st.current_sim || 'external';
+      const curSim = m.current_sim || st.current_sim || 'unknown';
       const dualSimCardHtml = hasIntSim ? `
         <section class="card">
           <div class="row-between" style="margin-bottom:10px;">
             <h3 class="sec-title" style="margin:0;">双卡数据切换</h3>
-            <span class="muted" style="font-size:11.5px;">切换后自动重拨生效</span>
+            <span class="muted" style="font-size:11.5px;">${curSim === 'unknown' ? '当前数据卡未知' : '切换后自动重拨生效'}</span>
           </div>
           <div class="grid-2">
-            <button class="${curSim !== 'internal' ? 'btn-primary' : 'btn-soft'} sim-slot-btn" data-slot="external" ${!hasExtSim ? 'disabled style="opacity:0.55;"' : ''}>
-              外插实体卡${!hasExtSim ? ' (未插卡)' : (curSim !== 'internal' ? ' · 当前' : '')}
+            <button class="${curSim === 'external' ? 'btn-primary' : 'btn-soft'} sim-slot-btn" data-slot="external" ${!hasExtSim ? 'disabled style="opacity:0.55;"' : ''}>
+              外插实体卡${!hasExtSim ? ' (未插卡)' : (curSim === 'external' ? ' · 当前' : '')}
             </button>
             <button class="${curSim === 'internal' ? 'btn-primary' : 'btn-soft'} sim-slot-btn" data-slot="internal">
               内置贴片卡${curSim === 'internal' ? ' · 当前' : ''}

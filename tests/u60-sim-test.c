@@ -61,8 +61,26 @@ static ssize_t mock_recvfrom(int fd, void *data, size_t len, int flags, struct s
 }
 static int mock_poll(struct pollfd *p, nfds_t n, int t) { (void)p; (void)n; (void)t; return 1; }
 
+static void check_wds(const char *data, const char *expected)
+{
+    FILE *fp = tmpfile();
+    assert(fp && fputs(data, fp) >= 0);
+    rewind(fp);
+    const char *slot = wds_card(fp);
+    assert(expected ? slot && !strcmp(slot, expected) : !slot);
+    fclose(fp);
+}
+
 int main(void)
 {
+    check_wds("WDS_SUBSCRIPTION=2\n", NULL);
+    check_wds("WDS_SUBSCRIPTION=1\nREADY=0\n", NULL);
+    check_wds("WDS_SUBSCRIPTION=1\nREADY=1\n", "external");
+    check_wds("WDS_SUBSCRIPTION=2\nPDH4=64\nREADY=1\n", "internal");
+    check_wds("WDS_SUBSCRIPTION=0\nREADY=1\n", "unknown");
+    check_wds("WDS_SUBSCRIPTION=20\nREADY=1\n", "unknown");
+    check_wds("WDS_SUBSCRIPTION=1\nWDS_SUBSCRIPTION=2\nREADY=1\n", "unknown");
+    check_wds("READY=1\n", "unknown");
     struct modem m = {.fd=5,.addr={.sq_node=3,.sq_port=42}};
     struct status s;
     assert(!request(&m,GET_CARD_STATUS,NULL,0,&s));

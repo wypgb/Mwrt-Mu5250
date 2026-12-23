@@ -278,7 +278,7 @@ function profileStatus() {
 	let eg = netEgressInfo();
 	let meta = {
 		has_external_sim: st.has_external_sim !== false,
-		current_sim: st.current_sim || 'external',
+		current_sim: st.current_sim || 'unknown',
 		egress: (eg.def_dev == 'wlan0' ? '无线中继（wlan0）' : '蜂窝网络直连')
 	};
 
@@ -417,7 +417,7 @@ function queue(action, input) {
 
 function triggerModemRefreshIfExternal() {
 	let st = parse(fs.readfile(STATE_JSON));
-	if ((st.current_sim || 'external') == 'external' &&
+	if ((st.current_sim || 'unknown') == 'external' &&
 	    !fs.access('/data/openwrt-custom/state/airplane-mode.enabled')) {
 		system('(sleep 2; touch /tmp/.u60-force-slow; if [ ! -f /data/openwrt-custom/state/mobile-data.disabled ]; then /etc/init.d/u60-5g restart >/dev/null 2>&1; fi; sleep 2; touch /tmp/.u60-force-slow) </dev/null >/dev/null 2>&1 &');
 	} else {

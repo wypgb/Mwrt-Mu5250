@@ -232,7 +232,7 @@ return view.extend({
 		}
 		function currentSlot() {
 			var latest = self.lastState || {};
-			return (latest.modem || {}).current_sim || latest.current_sim || 'external';
+			return (latest.modem || {}).current_sim || latest.current_sim || 'unknown';
 		}
 		function syncControls(busy) {
 			scanBtn.disabled = autoBtn.disabled = choiceEl.disabled = !!(busy || !writable);
@@ -379,7 +379,7 @@ return view.extend({
 		var cl = m.cell_lock || {};
 		var airMode = !!st.airplane_mode;
 		var hasIntSim = !!(m.has_internal_sim || st.has_internal_sim);
-		var curSim = m.current_sim || st.current_sim || 'external';
+		var curSim = m.current_sim || st.current_sim || 'unknown';
 		var rsrp = Number(m.rsrp != null ? m.rsrp : -110);
 		var ratCol = airMode ? '#f59e0b' : (!m.registered ? '#64748b' : ((rsrp >= -85) ? '#10b981' : ((rsrp >= -100) ? '#3b82f6' : '#f59e0b')));
 
@@ -399,7 +399,7 @@ return view.extend({
 		if (hasIntSim) {
 			var simTxt = self.simPending
 				? ('正在切换至' + (self.simTarget === 'internal' ? '内置贴片卡' : '外插实体卡') + '…')
-				: (curSim === 'internal' ? '当前数据卡：内置贴片卡' : '当前数据卡：外插实体卡');
+				: (curSim === 'internal' ? '当前数据卡：内置贴片卡' : (curSim === 'external' ? '当前数据卡：外插实体卡' : '当前数据卡：未知'));
 			badges.push(E('span', {
 				'style': 'padding:3px 10px;border-radius:999px;font-size:12px;font-weight:700;background:rgba(59,130,246,0.16);border:1px solid rgba(59,130,246,0.4);'
 			}, [ simTxt ]));
@@ -463,7 +463,7 @@ return view.extend({
 		if (!hasIntSim) return null;
 
 		var hasExtSim = (m.has_external_sim != null) ? !!m.has_external_sim : (st.has_external_sim !== false);
-		var curSim = self.simPending ? self.simTarget : (m.current_sim || st.current_sim || 'external');
+		var curSim = self.simPending ? self.simTarget : (m.current_sim || st.current_sim || 'unknown');
 		var airMode = !!st.airplane_mode;
 		var iccidTail = (m.iccid && m.iccid.length >= 6) ? ('尾号 ' + m.iccid.slice(-6)) : '';
 

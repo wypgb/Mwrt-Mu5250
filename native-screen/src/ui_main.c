@@ -3379,9 +3379,12 @@ static void draw_page_network(gfx_ctx_t *g, const u60_state_t *s, const ui_nav_t
     } else if (!s->data_enabled) {
         ctl_sub = "数据已关";
     } else if (s->has_internal_sim) {
-        int is_int = !strcmp(s->current_sim, "internal");
-        ctl_sub = is_int ? (s->registered ? "内置卡在线" : "内置卡待机")
-                         : (s->registered ? "外插卡在线" : "外插卡待机");
+        if (!strcmp(s->current_sim, "internal"))
+            ctl_sub = s->registered ? "内置卡在线" : "内置卡待机";
+        else if (!strcmp(s->current_sim, "external"))
+            ctl_sub = s->registered ? "外插卡在线" : "外插卡待机";
+        else
+            ctl_sub = "数据卡未知";
     } else {
         ctl_sub = s->registered ? "数据在线" : "搜索网络";
     }
@@ -4481,7 +4484,8 @@ static int draw_sub_netctl(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, 
     } else if (has_v4) {
         if (s->has_internal_sim) {
             snprintf(buf, sizeof(buf), "%s · %s%s",
-                     !strcmp(s->current_sim, "internal") ? "内置卡" : "外插卡",
+                     !strcmp(s->current_sim, "internal") ? "内置卡" :
+                     !strcmp(s->current_sim, "external") ? "外插卡" : "数据卡未知",
                      s->wan_ipv4, has_v6 ? " · 双栈" : "");
         } else {
             snprintf(buf, sizeof(buf), "WAN %s%s", s->wan_ipv4, has_v6 ? " · IPv4/IPv6 双栈" : "");
@@ -4497,7 +4501,6 @@ static int draw_sub_netctl(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, 
 
     /* 1. Conditional Dual-SIM Slot Selector (Strictly shown ONLY when built-in SIM is present!) */
     if (s->has_internal_sim) {
-        int is_int = (!strcmp(s->current_sim, "internal"));
         gfx_glass_card(g, 10, y, 300, 94, 16, sim_busy);
         gfx_text_vcenter(g, FONT_UI, 14, 22, y + 20, "数据卡切换", th->txt_main, 255, ALIGN_LEFT);
         if (sim_busy) {
@@ -4510,7 +4513,7 @@ static int draw_sub_netctl(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, 
         for (int i = 0; i < 2; i++) {
             int bx = (i == 0) ? 20 : 166;
             int bw = 134;
-            int act = (i == 0) ? !is_int : is_int;
+            int act = !strcmp(s->current_sim, i == 0 ? "external" : "internal");
             int avail = (i == 0) ? s->has_external_sim : s->has_internal_sim;
             gfx_col_t fc = act ? RGB(37, 99, 235) : RGB(255, 255, 255);
             gfx_col_t bc = act ? RGB(96, 165, 250) : RGB(255, 255, 255);
@@ -7081,8 +7084,7 @@ static void handle_action(int act, int param, int tap_x, ui_nav_t *nv, u60_state
             show_toast(nv, "本机未检测到内置贴片卡", now_ms);
             break;
         }
-        int cur_is_int = (!strcmp(s->current_sim, "internal"));
-        if ((param == 2 && cur_is_int) || (param == 1 && !cur_is_int)) {
+        if (!strcmp(s->current_sim, want)) {
             show_toast(nv, param == 2 ? "当前已在使用内置贴片卡" : "当前已在使用外插实体卡", now_ms);
             break;
         }

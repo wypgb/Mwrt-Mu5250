@@ -15,6 +15,13 @@ restore_5g_dns() {
 	if [ -f "$RESOLV_5G_BAK" ]; then
 		cp -f "$RESOLV_5G_BAK" "$RESOLV_AUTO" 2>/dev/null || :
 	fi
+	case "$(head -n 1 "$RESOLV_AUTO" 2>/dev/null || :)" in
+		'# u60-repeater')
+			# A lease without DNS must not leave the previous repeater resolver active.
+			[ -f "$RESOLV_5G_BAK" ] || : > "$RESOLV_AUTO"
+			;;
+	esac
+	killall -HUP dnsmasq 2>/dev/null || :
 }
 
 remove_repeater_nat66() {
@@ -259,6 +266,10 @@ EOF
 				set +f
 			} > "${RESOLV_AUTO}.tmp"
 			mv "${RESOLV_AUTO}.tmp" "$RESOLV_AUTO"
+		else
+			# DHCP may renew successfully without option 6. Restore the saved
+			# cellular resolver instead of retaining stale repeater DNS.
+			restore_5g_dns
 		fi
 
 		suppress_cellular_ipv6_for_repeater

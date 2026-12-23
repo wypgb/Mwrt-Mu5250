@@ -334,11 +334,11 @@ if [ -x /usr/sbin/u60-sim ]; then
 			external) SUB=1; break ;;
 			internal) SUB=2; break ;;
 			both)
-				if [ "$(/usr/sbin/u60-sim current 2>/dev/null || :)" = "internal" ]; then
-					SUB=2
-				else
-					SUB=0
-				fi
+				case "$(/usr/sbin/u60-sim current 2>/dev/null || :)" in
+					internal) SUB=2 ;;
+					external) SUB=1 ;;
+					*) log "DDS unavailable, using firmware default (data slot unknown)"; SUB=0 ;;
+				esac
 				break
 				;;
 			*)

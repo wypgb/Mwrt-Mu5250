@@ -78,6 +78,30 @@ def read_member_bytes(sp: pathlib.Path) -> bytes:
     return data
 
 
+def flattened_overlay_symlink_target(rel: str, sp: pathlib.Path) -> str | None:
+    """Recover rc.d symlinks flattened by Windows core.symlinks=false.
+
+    Git still records these entries with mode 120000, but a Windows checkout
+    exposes the link text as a one-line regular file. Restrict recovery to the
+    generated rc.d namespace and validate the target before emitting a link.
+    """
+    if not rel.startswith("etc/rc.d/") or sp.is_symlink() or not sp.is_file():
+        return None
+    try:
+        raw = sp.read_bytes().replace(b"\r\n", b"\n")
+    except OSError:
+        return None
+    if not raw.endswith(b"\n"):
+        raw += b"\n"
+    try:
+        target = raw.decode("ascii").strip("\n")
+    except UnicodeDecodeError:
+        return None
+    if target != f"../init.d/{sp.name[3:]}":
+        return None
+    return target
+
+
 def verify_aarch64_elf_bytes(label: str, data: bytes) -> None:
     hdr = data[:20]
     if len(hdr) < 20 or hdr[:6] != b"\x7fELF\x02\x01":
@@ -215,10 +239,11 @@ def main() -> None:
                     if arc in emitted:
                         continue
                     ensure_parents(tf, arc)
-                    if sp.is_symlink():
+                    flattened_link = flattened_overlay_symlink_target(rel, sp)
+                    if sp.is_symlink() or flattened_link:
                         ti = tarfile.TarInfo(name=arc)
                         ti.type = tarfile.SYMTYPE
-                        ti.linkname = os.readlink(sp)
+                        ti.linkname = os.readlink(sp) if sp.is_symlink() else flattened_link
                         ti.mode = 0o777
                         ti.mtime = 1766000000
                         tf.addfile(ti)

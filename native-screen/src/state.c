@@ -305,8 +305,8 @@ void state_init(u60_state_t *s)
     snprintf(s->operator_zh, sizeof(s->operator_zh), "中国移动");
     snprintf(s->operator_short, sizeof(s->operator_short), "移动");
     snprintf(s->sim_state, sizeof(s->sim_state), "ready");
-    snprintf(s->sim_session, sizeof(s->sim_session), "external");
-    snprintf(s->current_sim, sizeof(s->current_sim), "external");
+    snprintf(s->sim_session, sizeof(s->sim_session), "unknown");
+    snprintf(s->current_sim, sizeof(s->current_sim), "unknown");
     s->has_external_sim = 1;
     s->has_internal_sim = 0;
     snprintf(s->rat, sizeof(s->rat), "5G SA");
