@@ -159,12 +159,13 @@ return view.extend({
 
 		o = s.option(form.SectionValue, 'actions', form.NamedSection, 'actions', 'actions',
 			_('固件写入保护'),
-			_('本设备采用原厂签名内核 (' + kernRel + ') 与 /data/openwrt-custom 独立根文件系统架构运行（当前启动模式：' + bootMode + '）。为保护高通 SDX75 基带与签名引导分区，Web 端通用 sysupgrade 固件刷写已禁用。如需更新系统归档或切换至原厂系统，请通过终端执行 u60-bootctl status / stock。'));
+			_('本设备采用原厂签名内核 (' + kernRel + ') 与 /data/openwrt-custom 独立根文件系统架构运行（当前启动模式：' + bootMode + '）。为保护高通 SDX75 基带与签名引导分区，Web 端通用 sysupgrade 固件刷写已禁用。系统归档升级请使用「系统 → 在线更新」；如需切换至原厂系统，请通过终端执行 u60-bootctl stock。'));
 		ss = o.subsection;
 		o = ss.option(form.DummyValue, '_guard_note', _('分区状态'));
 		o.rawhtml = true;
 		o.cfgvalue = function() {
-			return '<span style="color:#10b981;font-weight:600;">原厂内核与基带分区只读保护已启用 · 90 秒启动看门狗回退机制已就绪</span>';
+			return '<div><span style="color:#10b981;font-weight:600;">原厂内核与基带分区只读保护已启用 · 90 秒启动看门狗回退机制已就绪</span></div>' +
+				'<div style="margin-top:8px;"><a class="cbi-button cbi-button-action" href="' + L.url('admin/system/u60update') + '">前往「在线更新」升级 Mwrt 系统</a></div>';
 		};
 
 		s = m.section(form.NamedSection, 'config', 'config', _('备份清单配置'),

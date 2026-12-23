@@ -1,0 +1,5 @@
+config global 'global'
+	option enabled '1'
+	option manifest_url 'https://mwrt.me/update/u60pro/manifest.json'
+	option timeout '90'
+	option keep_package '0'

@@ -12,6 +12,8 @@
 #   --bins-only          Skip OpenWrt base rootfs build (reuse existing $OPENWRT_DIR)
 #   --skip-kernel        Skip Linux 7.3.9 kernel build (reuse existing mwrt-7.3.9-boot.img)
 #   --base-url <URL>     Embed optional local LAN HTTP server URL into release/u60-install.sh
+#   --update-url <URL>   Public update-source root for release/manifest.json (defaults to --base-url)
+#   --notes-file <PATH>  Release notes text embedded into release/manifest.json
 # ==============================================================================
 set -euo pipefail
 umask 022
@@ -36,6 +38,8 @@ BINS_ONLY=0
 SKIP_KERNEL=0
 DOWNLOAD_ONLY=0
 BASE_URL=""
+UPDATE_URL=""
+NOTES_FILE=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -45,6 +49,16 @@ while [ "$#" -gt 0 ]; do
         --base-url)
             [ "$#" -ge 2 ] || { echo "--base-url requires a URL argument" >&2; exit 1; }
             BASE_URL="$2"
+            shift 2
+            ;;
+        --update-url)
+            [ "$#" -ge 2 ] || { echo "--update-url requires a URL argument" >&2; exit 1; }
+            UPDATE_URL="$2"
+            shift 2
+            ;;
+        --notes-file)
+            [ "$#" -ge 2 ] || { echo "--notes-file requires a path argument" >&2; exit 1; }
+            NOTES_FILE="$2"
             shift 2
             ;;
         *) echo "Unknown option: $1" >&2; exit 1 ;;
@@ -419,5 +433,12 @@ fi
 # Step 6: Package Distributable Stock-OS Dual-Slot Installer Bundle in release/
 # ------------------------------------------------------------------------------
 echo "==> [6/6] Packaging Dual-Slot Stock-OS installer bundle..."
-python3 "$REPO_ROOT/scripts/package-mwrt-installer.py" --base-url "$BASE_URL"
+PKG_ARGS=(--base-url "$BASE_URL")
+if [ -n "$UPDATE_URL" ]; then
+    PKG_ARGS+=(--update-url "$UPDATE_URL")
+fi
+if [ -n "$NOTES_FILE" ]; then
+    PKG_ARGS+=(--notes-file "$NOTES_FILE")
+fi
+python3 "$REPO_ROOT/scripts/package-mwrt-installer.py" "${PKG_ARGS[@]}"
 echo "==> Self-compilation complete! Flashable outputs are in $REPO_ROOT/release/"

@@ -1,0 +1,649 @@
+#!/bin/sh
+# ==============================================================================
+# u60-update — ZTE U60 Pro (MU5250) · Mwrt 在线更新助手
+#
+# 子命令:
+#   check [--file <manifest.json>]   获取更新清单并与本机版本比对，结果写入状态文件
+#   start [--force]                  下载并校验安装包，再交接给 u60-install.sh 做保配置升级
+#   status                           输出检查结果与后台任务状态 (key=value)
+#   notes                            输出最近一次检查得到的更新说明
+#   log [行数]                       输出升级日志尾部 (默认 120 行)
+#   cancel                           取消正在运行的后台升级任务
+#   set-url <URL>                    设置更新清单地址 (http/https)
+#   version-cmp <A> <B>              版本比较，输出 -1 / 0 / 1
+#
+# 在线更新只替换 /data/openwrt-custom 下的 Mwrt 根文件系统与 B 槽签名内核：
+#   - A 槽原厂系统、基带分区、签名引导分区均不改动；
+#   - 升级沿用 u60-install.sh 的原子切换 + rollback_on_fail 首次启动失败自动回退；
+#   - 安装包与安装脚本的 SHA-256 均取自更新清单，逐个校验后才执行。
+# ==============================================================================
+
+set -u
+
+PRODUCT="mwrt-u60pro"
+CUSTOM_BASE="${U60_CUSTOM_BASE:-/data/openwrt-custom}"
+STATE_DIR="$CUSTOM_BASE/state"
+CHECK_FILE="$STATE_DIR/update_status"
+NOTES_FILE="$STATE_DIR/update_notes.txt"
+DL_DIR="$CUSTOM_BASE/.update"
+JOB_FILE="${U60_UPDATE_JOB_FILE:-/tmp/u60-update-job}"
+LOG_FILE="${U60_UPDATE_LOG:-/tmp/u60-update.log}"
+LOCK_DIR="/tmp/.u60-update.lock"
+CFG="u60_update"
+DEFAULT_MANIFEST_URL="https://mwrt.me/update/u60pro/manifest.json"
+DEFAULT_TIMEOUT="90"
+
+case "$0" in
+	*/*) SELF_PATH="$0" ;;
+	*) SELF_PATH="$(command -v "$0" 2>/dev/null || echo /usr/sbin/u60-update)" ;;
+esac
+
+die() { printf '%s\n' "$*" >&2; exit 1; }
+info() { printf '%s\n' "$*" >&2; }
+
+# ---------------------------------------------------------------- 配置 / 版本 --
+
+cfg_get() {
+	_v=""
+	if command -v uci >/dev/null 2>&1; then
+		_v="$(uci -q get "$CFG.global.$1" 2>/dev/null || :)"
+	fi
+	[ -n "$_v" ] || _v="$2"
+	printf '%s' "$_v"
+}
+
+current_version() {
+	if [ -n "${U60_CURRENT_VERSION:-}" ]; then
+		printf '%s' "$U60_CURRENT_VERSION"
+		return 0
+	fi
+	for _f in /etc/mwrt-version "$STATE_DIR/installed_version"; do
+		if [ -s "$_f" ]; then
+			head -n 1 "$_f" | tr -d '\r' | awk 'NF { print $1; exit }'
+			return 0
+		fi
+	done
+	if [ -s /etc/openwrt_release ]; then
+		sed -n "s/^DISTRIB_RELEASE='\(.*\)'$/\1/p" /etc/openwrt_release | head -n 1
+		return 0
+	fi
+	printf 'unknown'
+}
+
+version_cmp() {
+	awk -v a="$1" -v b="$2" 'BEGIN {
+		gsub(/[^0-9A-Za-z.]+/, ".", a)
+		gsub(/[^0-9A-Za-z.]+/, ".", b)
+		n = split(a, x, ".")
+		m = split(b, y, ".")
+		k = (n > m ? n : m)
+		for (i = 1; i <= k; i++) {
+			p = (i <= n ? x[i] : "0")
+			q = (i <= m ? y[i] : "0")
+			if (p == "") p = "0"
+			if (q == "") q = "0"
+			if (p ~ /^[0-9]+$/ && q ~ /^[0-9]+$/) {
+				p += 0
+				q += 0
+			}
+			if (p < q) { print -1; exit }
+			if (p > q) { print 1; exit }
+		}
+		print 0
+	}'
+}
+
+# ------------------------------------------------------------------ 工具函数 --
+
+fetch() {
+	# fetch <url> <out> — 返回非 0 表示下载失败
+	_url="$1"
+	_out="$2"
+	_timeout="$(cfg_get timeout "$DEFAULT_TIMEOUT")"
+	case "$_timeout" in ''|*[!0-9]*) _timeout="$DEFAULT_TIMEOUT" ;; esac
+	if command -v curl >/dev/null 2>&1; then
+		curl -fsSL --connect-timeout 15 --max-time "$_timeout" --retry 2 -o "$_out" "$_url"
+		return $?
+	fi
+	if command -v wget >/dev/null 2>&1; then
+		wget -q -T "$_timeout" -O "$_out" "$_url"
+		return $?
+	fi
+	return 127
+}
+
+sha256_of() {
+	if command -v sha256sum >/dev/null 2>&1; then
+		sha256sum "$1" | awk '{ print $1 }'
+		return 0
+	fi
+	if command -v openssl >/dev/null 2>&1; then
+		openssl dgst -sha256 "$1" | awk '{ print $NF }'
+		return 0
+	fi
+	return 1
+}
+
+file_size() {
+	[ -e "$1" ] || { printf '0'; return 0; }
+	stat -c %s "$1" 2>/dev/null || wc -c <"$1" 2>/dev/null || printf '0'
+}
+
+is_sha256() {
+	printf '%s' "$1" | grep -Eiq '^[0-9a-f]{64}$'
+}
+
+url_basename() {
+	printf '%s' "$1" | sed -e 's/[?#].*$//' -e 's#.*/##'
+}
+
+json_str() {
+	# json_str <file> <key> — 仅取不含反斜杠转义的单行字符串值
+	sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*"\([^"\\]*\)".*/\1/p' "$1" | head -n 1
+}
+
+json_num() {
+	sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p' "$1" | head -n 1
+}
+
+json_notes() {
+	sed -n 's/.*"notes"[[:space:]]*:[[:space:]]*"\(.*\)"[[:space:]]*[,}].*/\1/p' "$1" | head -n 1
+}
+
+# ---------------------------------------------------------------- 状态文件 IO --
+
+chk_get() {
+	[ -f "$CHECK_FILE" ] || return 0
+	sed -n "s/^$1=//p" "$CHECK_FILE" | head -n 1
+}
+
+write_check() {
+	_t="$CHECK_FILE.$$"
+	mkdir -p "$STATE_DIR" 2>/dev/null
+	{
+		printf 'product=%s\n' "$PRODUCT"
+		printf 'manifest_url=%s\n' "$MANIFEST_URL"
+		printf 'current_version=%s\n' "$CUR_VER"
+		printf 'latest_version=%s\n' "$LATEST_VER"
+		printf 'update_available=%s\n' "$AVAILABLE"
+		printf 'released=%s\n' "$RELEASED"
+		printf 'pkg_url=%s\n' "$PKG_URL"
+		printf 'pkg_sha256=%s\n' "$PKG_SHA"
+		printf 'pkg_size=%s\n' "$PKG_SIZE"
+		printf 'installer_url=%s\n' "$INST_URL"
+		printf 'installer_sha256=%s\n' "$INST_SHA"
+		printf 'min_version=%s\n' "$MIN_VER"
+		printf 'checked_at=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+		printf 'error=%s\n' "$CHECK_ERR"
+	} >"$_t" 2>/dev/null && mv -f "$_t" "$CHECK_FILE"
+	rm -f "$_t" 2>/dev/null
+}
+
+job_get() {
+	[ -f "$JOB_FILE" ] || return 0
+	sed -n "s/^$1=//p" "$JOB_FILE" | head -n 1
+}
+
+job_write() {
+	_t="$JOB_FILE.$$"
+	{
+		printf 'state=%s\n' "${J_STATE:-idle}"
+		printf 'stage=%s\n' "${J_STAGE:-}"
+		printf 'progress=%s\n' "${J_PROGRESS:-0}"
+		printf 'pid=%s\n' "${J_PID:-0}"
+		printf 'started_at=%s\n' "${J_STARTED:-}"
+		printf 'finished_at=%s\n' "${J_FINISHED:-}"
+		printf 'error=%s\n' "${J_ERROR:-}"
+		printf 'package=%s\n' "${J_PKG:-}"
+	} >"$_t" 2>/dev/null && mv -f "$_t" "$JOB_FILE"
+	rm -f "$_t" 2>/dev/null
+}
+
+job_set() {
+	J_STATE="$(job_get state)"
+	J_STAGE="$(job_get stage)"
+	J_PROGRESS="$(job_get progress)"
+	J_PID="$(job_get pid)"
+	J_STARTED="$(job_get started_at)"
+	J_FINISHED="$(job_get finished_at)"
+	J_ERROR="$(job_get error)"
+	J_PKG="$(job_get package)"
+	[ -n "$J_STATE" ] || J_STATE="idle"
+	[ -n "$J_PROGRESS" ] || J_PROGRESS="0"
+	for _kv in "$@"; do
+		_k="${_kv%%=*}"
+		_v="${_kv#*=}"
+		case "$_k" in
+			state) J_STATE="$_v" ;;
+			stage) J_STAGE="$_v" ;;
+			progress) J_PROGRESS="$_v" ;;
+			pid) J_PID="$_v" ;;
+			started_at) J_STARTED="$_v" ;;
+			finished_at) J_FINISHED="$_v" ;;
+			error) J_ERROR="$_v" ;;
+			package) J_PKG="$_v" ;;
+		esac
+	done
+	job_write
+}
+
+job_alive() {
+	_p="$(job_get pid)"
+	[ -n "$_p" ] || return 1
+	case "$_p" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$_p" -gt 1 ] 2>/dev/null || return 1
+	kill -0 "$_p" 2>/dev/null
+}
+
+# ---------------------------------------------------------------- check 检查 --
+
+cmd_check() {
+	LOCAL_MANIFEST=""
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--file)
+				[ "$#" -ge 2 ] || die "--file 需要参数"
+				LOCAL_MANIFEST="$2"
+				shift 2
+				;;
+			*)
+				die "未知参数: $1"
+				;;
+		esac
+	done
+
+	CHECK_ERR=""
+	LATEST_VER=""
+	RELEASED=""
+	PKG_URL=""
+	PKG_SHA=""
+	PKG_SIZE="0"
+	INST_URL=""
+	INST_SHA=""
+	MIN_VER=""
+	AVAILABLE="0"
+	CUR_VER="$(current_version)"
+	MANIFEST_URL="$(cfg_get manifest_url "$DEFAULT_MANIFEST_URL")"
+
+	[ "$(cfg_get enabled 1)" = "1" ] || {
+		CHECK_ERR="在线更新已在 /etc/config/u60_update 中禁用"
+		write_check
+		cat "$CHECK_FILE"
+		return 0
+	}
+
+	MTMP="/tmp/.u60-update-manifest.$$"
+	trap 'rm -f "$MTMP"' EXIT
+	trap 'rm -f "$MTMP"; exit 130' INT TERM
+
+	if [ -n "$LOCAL_MANIFEST" ]; then
+		if [ ! -f "$LOCAL_MANIFEST" ]; then
+			CHECK_ERR="更新清单不存在: $LOCAL_MANIFEST"
+			write_check
+			cat "$CHECK_FILE"
+			return 0
+		fi
+		cp -f "$LOCAL_MANIFEST" "$MTMP" || die "无法读取清单: $LOCAL_MANIFEST"
+		MANIFEST_URL="file:$LOCAL_MANIFEST"
+	else
+		case "$MANIFEST_URL" in
+			http://*|https://*) : ;;
+			*)
+				CHECK_ERR="更新源地址无效（需 http:// 或 https:// 开头）: $MANIFEST_URL"
+				write_check
+				cat "$CHECK_FILE"
+				return 0
+				;;
+		esac
+		if ! fetch "$MANIFEST_URL" "$MTMP"; then
+			CHECK_ERR="无法获取更新清单（网络不可达、源未发布或 TLS 校验失败）"
+			write_check
+			cat "$CHECK_FILE"
+			return 0
+		fi
+	fi
+
+	PROD="$(json_str "$MTMP" product)"
+	LATEST_VER="$(json_str "$MTMP" version)"
+	RELEASED="$(json_str "$MTMP" released)"
+	PKG_URL="$(json_str "$MTMP" url)"
+	PKG_SHA="$(json_str "$MTMP" sha256)"
+	PKG_SIZE="$(json_num "$MTMP" size)"
+	INST_URL="$(json_str "$MTMP" installer_url)"
+	INST_SHA="$(json_str "$MTMP" installer_sha256)"
+	MIN_VER="$(json_str "$MTMP" min_version)"
+	[ -n "$PKG_SIZE" ] || PKG_SIZE="0"
+
+	if [ -n "$PROD" ] && [ "$PROD" != "$PRODUCT" ]; then
+		CHECK_ERR="清单产品标识不匹配（期望 $PRODUCT，实际 $PROD）"
+		LATEST_VER=""
+	elif [ -z "$LATEST_VER" ]; then
+		CHECK_ERR="更新清单格式无效：缺少 version 字段"
+	elif ! is_sha256 "$PKG_SHA"; then
+		CHECK_ERR="更新清单格式无效：sha256 字段不是 64 位十六进制"
+	elif [ -z "$PKG_URL" ]; then
+		CHECK_ERR="更新清单格式无效：缺少 url 字段"
+	fi
+
+	if [ -z "$CHECK_ERR" ]; then
+		if [ -n "$MIN_VER" ] && [ "$(version_cmp "$MIN_VER" "$CUR_VER")" -gt 0 ] 2>/dev/null; then
+			CHECK_ERR="需先升级到 $MIN_VER 才能使用该版本"
+		else
+			case "$(version_cmp "$LATEST_VER" "$CUR_VER")" in
+				1) AVAILABLE="1" ;;
+				*) AVAILABLE="0" ;;
+			esac
+		fi
+		NOTES_RAW="$(json_notes "$MTMP")"
+		if [ -n "$NOTES_RAW" ]; then
+			printf '%s\n' "$NOTES_RAW" | awk '{
+				gsub(/\\"/, "\"")
+				gsub(/\\\\/, "\\")
+				gsub(/\\n/, "\n")
+				gsub(/\\t/, "\t")
+				print
+			}' >"$NOTES_FILE"
+		else
+			: >"$NOTES_FILE"
+		fi
+	fi
+
+	write_check
+	cat "$CHECK_FILE"
+}
+
+# ------------------------------------------------------------------ start 更新 --
+
+cmd_start() {
+	FORCE=0
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--force) FORCE=1; shift ;;
+			*) die "未知参数: $1" ;;
+		esac
+	done
+
+	[ -f "$CHECK_FILE" ] || die "尚未检查更新，请先执行 check"
+	if job_alive; then
+		die "已有更新任务在运行 (PID $(job_get pid))，请等待完成或先执行 cancel"
+	fi
+
+	AVAILABLE="$(chk_get update_available)"
+	[ "$AVAILABLE" = "1" ] || [ "$FORCE" = "1" ] || die "当前已是最新版本（如需强制重装请加 --force）"
+
+	PKG_URL="$(chk_get pkg_url)"
+	PKG_SHA="$(chk_get pkg_sha256)"
+	INST_URL="$(chk_get installer_url)"
+	INST_SHA="$(chk_get installer_sha256)"
+	PKG_SIZE="$(chk_get pkg_size)"
+	LATEST_VER="$(chk_get latest_version)"
+
+	is_sha256 "$PKG_SHA" || die "安装包校验值无效，请重新检查更新"
+	[ -n "$PKG_URL" ] || die "清单缺少安装包地址，请重新检查更新"
+	[ -n "$INST_URL" ] || die "清单缺少安装脚本地址，请重新检查更新"
+	is_sha256 "$INST_SHA" || die "安装脚本校验值无效，请重新检查更新"
+
+	case "$PKG_URL" in http://*|https://*) : ;; *) die "安装包地址不是 http/https: $PKG_URL" ;; esac
+	case "$INST_URL" in http://*|https://*) : ;; *) die "安装脚本地址不是 http/https: $INST_URL" ;; esac
+
+	case "$PKG_SIZE" in ''|*[!0-9]*) PKG_SIZE="0" ;; esac
+
+	mkdir -p "$CUSTOM_BASE" 2>/dev/null || die "/data/openwrt-custom 不可写"
+	AVAIL_KB="$(df -Pk "$CUSTOM_BASE" 2>/dev/null | awk 'NR==2 { print $4 }')"
+	case "${AVAIL_KB:-0}" in ''|*[!0-9]*) AVAIL_KB=0 ;; esac
+	if [ "$PKG_SIZE" -gt 0 ] && [ "$AVAIL_KB" -gt 0 ]; then
+		NEED_KB=$(( (PKG_SIZE / 1024) * 3 + 65536 ))
+		[ "$AVAIL_KB" -ge "$NEED_KB" ] || \
+			die "/data 剩余空间不足（可用 $((AVAIL_KB / 1024)) MB，需要约 $((NEED_KB / 1024)) MB）"
+	fi
+
+	: >"$LOG_FILE" 2>/dev/null
+	J_STATE="idle"; J_STAGE=""; J_PROGRESS="0"; J_PID="0"; J_STARTED=""
+	J_FINISHED=""; J_ERROR=""; J_PKG=""
+	job_set state=running stage=queued progress=0 pid=0 \
+		started_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" \
+		package="$(url_basename "$PKG_URL")"
+
+	nohup "$SELF_PATH" _worker </dev/null >/dev/null 2>&1 &
+	WPID=$!
+	job_set pid="$WPID"
+	printf 'job=started pid=%s version=%s\n' "$WPID" "$LATEST_VER"
+}
+
+# ---------------------------------------------------------------- _worker 执行 --
+
+fail_job() {
+	job_set state=failed error="$1" finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+	info "更新失败: $1"
+	exit 1
+}
+
+install_stage_progress() {
+	# 依据 u60-install.sh 输出的 [n/6] 阶段标记推进进度
+	_step="$(sed -n 's/.*\[\([1-6]\)\/6\].*/\1/p' "$LOG_FILE" 2>/dev/null | tail -n 1)"
+	case "$_step" in
+		''|*[!0-9]*) printf '%s' "${1:-70}" ;;
+		*) printf '%s' "$((70 + _step * 4))" ;;
+	esac
+}
+
+cmd_worker() {
+	# 后台任务的全部输出（含失败原因）写入升级日志，便于页面与终端排查
+	mkdir -p "$(dirname "$LOG_FILE")" 2>/dev/null
+	exec >>"$LOG_FILE" 2>&1
+
+	job_set state=running stage=download progress=1 pid=$$
+
+	PKG_URL="$(chk_get pkg_url)"
+	PKG_SHA="$(chk_get pkg_sha256)"
+	INST_URL="$(chk_get installer_url)"
+	INST_SHA="$(chk_get installer_sha256)"
+	PKG_SIZE="$(chk_get pkg_size)"
+	[ -n "$PKG_SIZE" ] || PKG_SIZE="0"
+	case "$PKG_SIZE" in ''|*[!0-9]*) PKG_SIZE="0" ;; esac
+
+	mkdir -p "$DL_DIR" 2>/dev/null
+	chmod 700 "$DL_DIR" 2>/dev/null
+
+	PKG_FILE="$DL_DIR/$(url_basename "$PKG_URL")"
+	INST_FILE="$DL_DIR/u60-install.sh"
+	IPID=""
+
+	cleanup_worker() {
+		[ -n "$IPID" ] && kill -TERM "$IPID" 2>/dev/null
+		if [ "$(cfg_get keep_package 0)" != "1" ]; then
+			rm -f "$PKG_FILE" 2>/dev/null
+		fi
+	}
+	trap 'cleanup_worker' EXIT INT TERM
+
+	info "[1/4] 下载安装包: $PKG_URL"
+	rm -f "$PKG_FILE"
+	fetch "$PKG_URL" "$PKG_FILE" &
+	FPID=$!
+	while kill -0 "$FPID" 2>/dev/null; do
+		if [ "$PKG_SIZE" -gt 0 ]; then
+			_sz="$(file_size "$PKG_FILE")"
+			case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
+			_p=$(( _sz * 40 / PKG_SIZE ))
+			[ "$_p" -gt 40 ] && _p=40
+			job_set stage=download progress="$_p"
+		fi
+		sleep 2
+	done
+	wait "$FPID" || fail_job "安装包下载失败（网络中断或源不可用）"
+	[ -s "$PKG_FILE" ] || fail_job "安装包下载结果为空"
+
+	info "[2/4] 校验安装包 SHA-256"
+	job_set stage=verify progress=45
+	_act="$(sha256_of "$PKG_FILE")" || fail_job "缺少 sha256sum，无法校验安装包"
+	_act="$(printf '%s' "$_act" | tr 'A-F' 'a-f')"
+	_exp="$(printf '%s' "$PKG_SHA" | tr 'A-F' 'a-f')"
+	[ "$_act" = "$_exp" ] || fail_job "安装包 SHA-256 校验失败（期望 ${_exp}，实际 ${_act}）"
+	info "[ OK ] 安装包校验通过 ($_act)"
+
+	info "[3/4] 下载并校验安装脚本"
+	job_set stage=installer progress=55
+	rm -f "$INST_FILE"
+	fetch "$INST_URL" "$INST_FILE" || fail_job "安装脚本下载失败: $INST_URL"
+	[ -s "$INST_FILE" ] || fail_job "安装脚本下载结果为空"
+	_act="$(sha256_of "$INST_FILE")" || fail_job "缺少 sha256sum，无法校验安装脚本"
+	_act="$(printf '%s' "$_act" | tr 'A-F' 'a-f')"
+	_exp="$(printf '%s' "$INST_SHA" | tr 'A-F' 'a-f')"
+	[ "$_act" = "$_exp" ] || fail_job "安装脚本 SHA-256 校验失败（期望 ${_exp}，实际 ${_act}）"
+
+	info "[4/4] 执行保配置升级（A 槽原厂系统与基带分区不受影响）"
+	job_set stage=install progress=70
+
+	sh "$INST_FILE" --file "$PKG_FILE" --yes --no-reboot >>"$LOG_FILE" 2>&1 &
+	IPID=$!
+	while kill -0 "$IPID" 2>/dev/null; do
+		job_set progress="$(install_stage_progress 70)"
+		sleep 2
+	done
+	wait "$IPID"
+	RC=$?
+	IPID=""
+
+	if [ "$RC" != "0" ]; then
+		fail_job "安装脚本退出码 $RC，详见升级日志"
+	fi
+
+	job_set state=done stage=reboot progress=100 \
+		finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+	info "升级完成，重启后生效。"
+}
+
+# ------------------------------------------------------------------ status --
+
+cmd_status() {
+	CUR_VER="$(current_version)"
+	if [ -f "$CHECK_FILE" ]; then
+		cat "$CHECK_FILE"
+	else
+		printf 'product=%s\n' "$PRODUCT"
+		printf 'manifest_url=%s\n' "$(cfg_get manifest_url "$DEFAULT_MANIFEST_URL")"
+		printf 'current_version=%s\n' "$CUR_VER"
+		printf 'latest_version=\n'
+		printf 'update_available=0\n'
+		printf 'released=\n'
+		printf 'pkg_url=\n'
+		printf 'pkg_sha256=\n'
+		printf 'pkg_size=0\n'
+		printf 'installer_url=\n'
+		printf 'installer_sha256=\n'
+		printf 'min_version=\n'
+		printf 'checked_at=\n'
+		printf 'error=\n'
+	fi
+
+	J_STATE="$(job_get state)"
+	J_STAGE="$(job_get stage)"
+	J_PROGRESS="$(job_get progress)"
+	J_PID="$(job_get pid)"
+	J_ERROR="$(job_get error)"
+	J_STARTED="$(job_get started_at)"
+	J_FINISHED="$(job_get finished_at)"
+	J_PKG="$(job_get package)"
+	[ -n "$J_STATE" ] || J_STATE="idle"
+	[ -n "$J_PROGRESS" ] || J_PROGRESS="0"
+	case "$J_PROGRESS" in ''|*[!0-9]*) J_PROGRESS=0 ;; esac
+
+	if [ "$J_STATE" = "running" ] && ! job_alive; then
+		J_STATE="stale"
+		[ -n "$J_ERROR" ] || J_ERROR="后台任务已退出但未写入结果"
+	fi
+
+	printf 'job_state=%s\n' "$J_STATE"
+	printf 'job_stage=%s\n' "$J_STAGE"
+	printf 'job_progress=%s\n' "$J_PROGRESS"
+	printf 'job_pid=%s\n' "${J_PID:-0}"
+	printf 'job_error=%s\n' "$J_ERROR"
+	printf 'job_started_at=%s\n' "$J_STARTED"
+	printf 'job_finished_at=%s\n' "$J_FINISHED"
+	printf 'job_package=%s\n' "$J_PKG"
+	printf 'enabled=%s\n' "$(cfg_get enabled 1)"
+	printf 'log_bytes=%s\n' "$(file_size "$LOG_FILE")"
+}
+
+cmd_notes() {
+	[ -s "$NOTES_FILE" ] || return 0
+	head -c 8192 "$NOTES_FILE"
+}
+
+cmd_log() {
+	_lines="${1:-120}"
+	case "$_lines" in ''|*[!0-9]*) _lines=120 ;; esac
+	[ -f "$LOG_FILE" ] || return 0
+	tail -n "$_lines" "$LOG_FILE" 2>/dev/null | tr -d '\000'
+}
+
+cmd_cancel() {
+	if ! job_alive; then
+		job_set state=cancelled finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+		printf 'job=cancelled\n'
+		return 0
+	fi
+	_p="$(job_get pid)"
+	kill -TERM "$_p" 2>/dev/null
+	_i=0
+	while [ "$_i" -lt 10 ] && kill -0 "$_p" 2>/dev/null; do
+		sleep 1
+		_i=$((_i + 1))
+	done
+	kill -KILL "$_p" 2>/dev/null
+	job_set state=cancelled error="用户取消" \
+		finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
+	printf 'job=cancelled\n'
+}
+
+cmd_set_url() {
+	[ "$#" -ge 1 ] || die "用法: u60-update set-url <URL>"
+	_url="$1"
+	case "$_url" in
+		http://*|https://*) : ;;
+		*) die "更新源地址必须以 http:// 或 https:// 开头" ;;
+	esac
+	case "$_url" in
+		*[[:space:]]*) die "更新源地址不能包含空白字符" ;;
+	esac
+	command -v uci >/dev/null 2>&1 || die "缺少 uci，无法保存更新源"
+	uci -q set "$CFG.global.manifest_url=$_url" || die "写入 u60_update 配置失败"
+	uci -q commit "$CFG" || die "提交 u60_update 配置失败"
+	printf 'manifest_url=%s\n' "$_url"
+}
+
+usage() {
+	cat <<'EOF'
+用法: u60-update <子命令>
+
+  check [--file <manifest.json>]   获取更新清单并与本机版本比对
+  start [--force]                  下载校验安装包并执行保配置升级
+  status                           输出检查结果与后台任务状态 (key=value)
+  notes                            输出最近一次检查得到的更新说明
+  log [行数]                       输出升级日志尾部 (默认 120 行)
+  cancel                           取消正在运行的后台升级任务
+  set-url <URL>                    设置更新清单地址 (http/https)
+  version-cmp <A> <B>              版本比较，输出 -1 / 0 / 1
+EOF
+}
+
+CMD="${1:-status}"
+[ "$#" -gt 0 ] && shift
+
+case "$CMD" in
+	check) cmd_check "$@" ;;
+	start) cmd_start "$@" ;;
+	status) cmd_status "$@" ;;
+	notes) cmd_notes "$@" ;;
+	log) cmd_log "$@" ;;
+	cancel) cmd_cancel "$@" ;;
+	set-url) cmd_set_url "$@" ;;
+	version-cmp)
+		[ "$#" -ge 2 ] || die "用法: u60-update version-cmp <A> <B>"
+		version_cmp "$1" "$2"
+		;;
+	_worker) cmd_worker "$@" ;;
+	-h|--help|help) usage ;;
+	*) usage >&2; exit 1 ;;
+esac

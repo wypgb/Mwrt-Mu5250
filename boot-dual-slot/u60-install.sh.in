@@ -511,6 +511,8 @@ esac
 # ==============================================================================
 info "[5/6] 正在配置 Mwrt 25.12.6 根文件系统与本机出厂参数..."
 NEW_ROOT="$STAGE_DIR/rootfs"
+# 写入版本标识，供 u60-update 在线更新与本机自检读取
+printf '%s\n' "$PKG_VERSION" > "$NEW_ROOT/etc/mwrt-version"
 mkdir -p "$NEW_ROOT/dev"
 [ -e "$NEW_ROOT/dev/null" ]    || mknod -m 666 "$NEW_ROOT/dev/null" c 1 3 2>/dev/null || :
 [ -e "$NEW_ROOT/dev/urandom" ] || mknod -m 666 "$NEW_ROOT/dev/urandom" c 1 9 2>/dev/null || :
@@ -667,6 +669,8 @@ install_rc_common_both_slots "$CUSTOM_BASE/boot/rc.common.wrapper"
 rm -f "$CUSTOM_BASE/DISABLE"
 echo "0" > "$STATE_DIR/boot_fail_count"
 echo "stock" > "$STATE_DIR/boot_mode"
+# 记录本次安装版本，供后续在线更新比对
+printf '%s\n' "$PKG_VERSION" > "$STATE_DIR/installed_version"
 
 "$CUSTOM_BASE/bin/u60-bootctl" mwrt >/dev/null
 sync

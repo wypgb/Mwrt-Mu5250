@@ -134,6 +134,19 @@
 		}
 	},
 
+	"admin/system/u60update": {
+		"title": "在线更新",
+		"order": 71,
+		"action": {
+			"type": "view",
+			"path": "system/u60update"
+		},
+		"depends": {
+			"acl": [ "luci-app-u60" ],
+			"fs": { "/usr/sbin/u60-update": "executable" }
+		}
+	},
+
 	"admin/system/reboot": {
 		"title": "Reboot",
 		"order": 90,

@@ -157,6 +157,35 @@ cd Mwrt-Mu5250
 
 ---
 
+## 第三步：系统内在线更新
+
+刷入 Mwrt 之后，版本升级可在 **「系统 → 在线更新」** 完成，不必重走原厂刷机流程：
+
+- 从更新源拉取 `manifest.json`，与本机 `/etc/mwrt-version` 比对版本；
+- 下载安装包与 `u60-install.sh`，**逐个校验 SHA-256**，任一不符立即中止且不写任何分区；
+- 校验通过后交给 `u60-install.sh` 执行**保配置升级**：写入独立版本目录 → 刷写 B 槽签名内核并回读校验 → 原子切换 `current` 链接；
+- 只改动 `/data/openwrt-custom` 与 B 槽 `boot_b`；A 槽原厂系统、基带与签名引导分区不受影响，升级后首次启动失败由 `rollback_on_fail` 自动回退；
+- 升级完成后手动重启即生效。
+
+终端等价操作：
+
+```sh
+u60-update check     # 检查更新（输出 key=value 结果）
+u60-update start     # 下载、校验并开始保配置升级
+u60-update status    # 查看进度与结果
+```
+
+默认更新源指向 `https://mwrt.me/update/u60pro/manifest.json`；该路径未发布清单时页面会提示「无法获取更新清单」，可改为自建源：
+
+```sh
+uci set u60_update.global.manifest_url='https://你的源/manifest.json'
+uci commit u60_update
+```
+
+清单格式、发布流程（`package-mwrt-installer.py` 直接产出 `release/manifest.json`）与排错见 **[docs/online-update.md](./docs/online-update.md)**。
+
+---
+
 ## 登录、双系统互切与防砖说明
 
 | 入口 | 默认地址 | 说明 |

@@ -5,11 +5,14 @@ Packages the distributable ZTE U60 Pro (MU5250) Mwrt 7.3.9 Dual-Slot Stock-OS In
   - release/mwrt-u60pro-7.3.9-installer.tar.gz
   - release/mwrt-u60pro-7.3.9-installer.tar.gz.sha256
   - release/u60-install.sh
+  - release/manifest.json  (consumed by the on-device online updater, u60-update)
 """
 import argparse
+import datetime
 import gzip
 import hashlib
 import io
+import json
 import os
 import pathlib
 import stat
@@ -43,6 +46,35 @@ OPTIONAL_BIN_MAP = {
     "usr/bin/dropbearconvert": BIN_DIR / "dropbearconvert",
     "usr/libexec/luci-speedtest/better-speedtest": BIN_DIR / "better-speedtest",
 }
+
+# Directories whose shebang scripts must ship executable even when the checkout
+# lost the +x bit (Windows hosts, core.fileMode=false).
+EXEC_DIRS = (
+    "usr/sbin/", "usr/bin/", "usr/libexec/", "sbin/", "bin/",
+    "etc/init.d/", "etc/hotplug.d/",
+)
+
+
+def is_exec_script(rel: str, sp: pathlib.Path) -> bool:
+    if not rel.startswith(EXEC_DIRS):
+        return False
+    try:
+        with open(sp, "rb") as f:
+            return f.read(2) == b"#!"
+    except OSError:
+        return False
+
+
+def read_member_bytes(sp: pathlib.Path) -> bytes:
+    """Read a file for the device image, forcing LF on shebang scripts.
+
+    Windows checkouts (core.autocrlf=true) otherwise ship `#!/bin/sh\\r`, which the
+    kernel refuses to execute as an interpreter.
+    """
+    data = sp.read_bytes()
+    if data[:2] == b"#!":
+        data = data.replace(b"\r\n", b"\n")
+    return data
 
 
 def add_bytes(tf: tarfile.TarFile, name: str, data: bytes, mode: int = 0o755) -> None:
@@ -79,6 +111,14 @@ def main() -> None:
     ap.add_argument("--out-dir", default=str(ROOT / "release"))
     ap.add_argument("--base-url", default="")
     ap.add_argument("--version", default="7.3.9-25.12.6")
+    ap.add_argument("--update-url", default="",
+                    help="公开更新源根地址，用于 manifest.json 中的 url/installer_url（缺省沿用 --base-url）")
+    ap.add_argument("--notes-file", default="",
+                    help="更新说明文本文件，写入 manifest.json 的 notes 字段")
+    ap.add_argument("--released", default="",
+                    help="发布日期 YYYY-MM-DD（缺省取当天）")
+    ap.add_argument("--min-version", default="",
+                    help="允许升级的最低当前版本，低于该版本的设备需先升级")
     args = ap.parse_args()
 
     out_dir = pathlib.Path(args.out_dir)
@@ -172,10 +212,10 @@ def main() -> None:
                         add_dir(tf, arc, 0o755)
                     elif sp.is_file():
                         st_mode = stat.S_IMODE(sp.stat().st_mode)
-                        mode = 0o755 if (st_mode & 0o111) else 0o644
+                        mode = 0o755 if (st_mode & 0o111) or is_exec_script(rel, sp) else 0o644
                         if rel == "etc/shadow":
                             mode = 0o600
-                        add_bytes(tf, arc, sp.read_bytes(), mode)
+                        add_bytes(tf, arc, read_member_bytes(sp), mode)
                     emitted.add(arc)
 
                 # 3. Custom compiled ARM64 C daemons
@@ -202,19 +242,21 @@ def main() -> None:
                     emitted.add(arc)
 
                 # 4. Top-level Dual-Slot & Fastboot tools + signed Mwrt 7.3.9 boot.img
-                add_bytes(tf, "bin/u60-bootctl", (BOOT_DUAL_DIR / "u60-bootctl").read_bytes(), 0o755)
+                add_bytes(tf, "bin/u60-bootctl", read_member_bytes(BOOT_DUAL_DIR / "u60-bootctl"), 0o755)
                 add_bytes(tf, "bin/unshare", (BIN_DIR / "unshare").read_bytes(), 0o755)
                 add_bytes(tf, "bin/u60-bootsplash", (BIN_DIR / "u60-bootsplash").read_bytes(), 0o755)
                 add_bytes(tf, "bin/libu60_stock_hook.so", (BIN_DIR / "libu60_stock_hook.so").read_bytes(), 0o755)
                 add_bytes(tf, "bin/u60-slot-a-fastboot-patch", (BIN_DIR / "u60-slot-a-fastboot-patch").read_bytes(), 0o755)
-                add_bytes(tf, "boot/decide-boot.sh", (BOOT_DUAL_DIR / "decide-boot.sh").read_bytes(), 0o755)
-                add_bytes(tf, "boot/rc.common.wrapper", (BOOT_DUAL_DIR / "rc.common.wrapper").read_bytes(), 0o755)
+                add_bytes(tf, "boot/decide-boot.sh", read_member_bytes(BOOT_DUAL_DIR / "decide-boot.sh"), 0o755)
+                add_bytes(tf, "boot/rc.common.wrapper", read_member_bytes(BOOT_DUAL_DIR / "rc.common.wrapper"), 0o755)
                 add_bytes(tf, "boot/mwrt-7.3.9-boot.img", pathlib.Path(args.boot_img).read_bytes(), 0o644)
 
     sha = hashlib.sha256(pkg_path.read_bytes()).hexdigest()
-    (out_dir / f"{pkg_name}.sha256").write_text(f"{sha}  {pkg_name}\n", encoding="utf-8")
+    with open(out_dir / f"{pkg_name}.sha256", "w", encoding="utf-8", newline="\n") as f:
+        f.write(f"{sha}  {pkg_name}\n")
 
     inst_tpl = (BOOT_DUAL_DIR / "u60-install.sh.in").read_text("utf-8")
+    inst_tpl = inst_tpl.replace("\r\n", "\n")
     inst = (
         inst_tpl
         .replace("__DEFAULT_BASE_URL__", args.base_url.rstrip("/"))
@@ -223,12 +265,39 @@ def main() -> None:
         .replace("__PKG_VERSION__", args.version)
     )
     inst_path = out_dir / "u60-install.sh"
-    inst_path.write_text(inst, encoding="utf-8")
+    with open(inst_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(inst)
     inst_path.chmod(0o755)
+
+    notes = ""
+    if args.notes_file:
+        notes = pathlib.Path(args.notes_file).read_text("utf-8").strip()
+
+    base = (args.update_url or args.base_url or "").rstrip("/")
+
+    def asset_url(name: str) -> str:
+        return f"{base}/{name}" if base else name
+
+    manifest = {
+        "product": "mwrt-u60pro",
+        "version": args.version,
+        "released": args.released or datetime.date.today().isoformat(),
+        "notes": notes,
+        "size": pkg_path.stat().st_size,
+        "url": asset_url(pkg_name),
+        "sha256": sha,
+        "installer_url": asset_url("u60-install.sh"),
+        "installer_sha256": hashlib.sha256(inst_path.read_bytes()).hexdigest(),
+        "min_version": args.min_version,
+    }
+    manifest_path = out_dir / "manifest.json"
+    with open(manifest_path, "w", encoding="utf-8", newline="\n") as f:
+        f.write(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n")
 
     print(f"[OK] Built {pkg_path} ({pkg_path.stat().st_size / (1024*1024):.2f} MiB)")
     print(f"[OK] SHA-256: {sha}")
     print(f"[OK] Wrote {inst_path}")
+    print(f"[OK] Wrote {manifest_path}")
 
 
 if __name__ == "__main__":

@@ -1,0 +1,16 @@
+# Device-side scripts must keep LF endings: a CRLF shebang (#!/bin/sh\r) breaks
+# execution on the router, and Windows checkouts (core.autocrlf=true) would
+# otherwise hand the packager CRLF sources.
+.gitattributes text eol=lf
+*.sh    text eol=lf
+*.in    text eol=lf
+*.js    text eol=lf
+*.json  text eol=lf
+*.md    text eol=lf
+*.py    text eol=lf
+rootfs-overlay/usr/sbin/*    text eol=lf
+rootfs-overlay/usr/libexec/* text eol=lf
+rootfs-overlay/etc/config/* text eol=lf
+rootfs-overlay/etc/init.d/*  text eol=lf
+rootfs-overlay/etc/hotplug.d/* text eol=lf
+boot-dual-slot/*             text eol=lf

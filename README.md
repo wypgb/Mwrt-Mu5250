@@ -159,6 +159,35 @@ The installer automatically:
 
 ---
 
+## Step 3: In-System Online Update
+
+Once Mwrt is running, version upgrades are handled from **System → Online Update** — no Stock-OS reflash needed:
+
+- Fetch `manifest.json` from the update source and compare it with `/etc/mwrt-version`;
+- Download the installer package and `u60-install.sh`, verifying **both SHA-256 digests**; any mismatch aborts before a single partition is written;
+- Hand the verified package to `u60-install.sh` for a **config-preserving upgrade**: stage into a new version directory → flash the signed Slot B kernel with readback verification → atomically switch the `current` symlink;
+- Only `/data/openwrt-custom` and Slot B `boot_b` are touched; the Stock Slot A system, baseband and signed boot partitions stay untouched, and a failed first boot rolls back automatically via `rollback_on_fail`;
+- Reboot manually to activate the new version.
+
+CLI equivalents:
+
+```sh
+u60-update check     # check for updates (key=value output)
+u60-update start     # download, verify and start the upgrade
+u60-update status    # progress and result
+```
+
+The default source is `https://mwrt.me/update/u60pro/manifest.json`; when no manifest is published there the page reports "cannot fetch update manifest", and you can point it at your own source:
+
+```sh
+uci set u60_update.global.manifest_url='https://your-source/manifest.json'
+uci commit u60_update
+```
+
+Manifest format, publishing (`package-mwrt-installer.py` emits `release/manifest.json`) and troubleshooting: **[docs/online-update.md](./docs/online-update.md)**.
+
+---
+
 ## Access, Dual-OS Switching & Anti-Brick Recovery
 
 | Entry | Default URL / Command | Notes |

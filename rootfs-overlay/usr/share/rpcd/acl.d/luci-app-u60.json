@@ -28,7 +28,8 @@
 				"/usr/sbin/u60-sim": [ "exec" ],
 				"/usr/libexec/u60-voiced": [ "exec" ],
 				"/usr/sbin/u60-wifi-mgr": [ "exec" ],
-				"/usr/sbin/u60-bark": [ "exec" ]
+				"/usr/sbin/u60-bark": [ "exec" ],
+				"/usr/sbin/u60-update": [ "exec" ]
 			},
 			"ubus": {
 				"file": [ "read", "exec", "stat" ],
@@ -39,7 +40,7 @@
 				"luci-rpc": [ "getDHCPLeases", "getNetworkDevices", "getHostHints" ],
 				"uci": [ "get" ]
 			},
-			"uci": [ "u60_wifi", "system", "network", "nlbwmon" ]
+			"uci": [ "u60_wifi", "u60_update", "system", "network", "nlbwmon" ]
 		},
 		"write": {
 			"file": {
@@ -56,13 +57,14 @@
 				"/usr/sbin/u60-sim": [ "exec" ],
 				"/usr/libexec/u60-voiced": [ "exec" ],
 				"/usr/sbin/u60-wifi-mgr": [ "exec" ],
-				"/usr/sbin/u60-bark": [ "exec" ]
+				"/usr/sbin/u60-bark": [ "exec" ],
+				"/usr/sbin/u60-update": [ "exec" ]
 			},
 			"ubus": {
 				"file": [ "write", "exec", "remove" ],
 				"u60.euicc": [ "download", "enable", "disable", "delete", "nickname", "notify_sync" ]
 			},
-			"uci": [ "u60_wifi", "system" ]
+			"uci": [ "u60_wifi", "u60_update", "system" ]
 		}
 	}
 }
