@@ -134,6 +134,28 @@ check_eq "status 任务空闲" "idle" "$(field "$OUT" job_state)"
 check_eq "cancel 空闲时返回" "job=cancelled" "$(sh "$UPD" cancel)"
 check_eq "cancel 后状态" "cancelled" "$(field "$(sh "$UPD" status)" job_state)"
 
+# --- 7. cancel: 安装阶段必须拒绝（写盘中途 SIGTERM 会留下半写分区） ---------
+cat >"$U60_UPDATE_JOB_FILE" <<EOF
+state=running
+stage=install
+progress=78
+pid=$$
+started_at=2026-12-20T00:00:00Z
+finished_at=
+error=
+package=mwrt-u60pro-7.3.9-installer.tar.gz
+EOF
+if sh "$UPD" cancel >"$WORK/cancel.out" 2>&1; then
+	echo "FAIL cancel 应拒绝安装阶段中断"
+	FAILED=$((FAILED + 1))
+else
+	case "$(cat "$WORK/cancel.out")" in
+		*安装阶段不能取消*) echo "ok   cancel 拒绝安装阶段中断" ;;
+		*) echo "FAIL cancel 安装阶段拒绝理由异常: $(cat "$WORK/cancel.out")"; FAILED=$((FAILED + 1)) ;;
+	esac
+fi
+rm -f "$U60_UPDATE_JOB_FILE"
+
 echo
 if [ "$FAILED" -gt 0 ]; then
 	echo "FAILED: $FAILED 项"

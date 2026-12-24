@@ -9,7 +9,7 @@ start_service() {
 	/usr/sbin/u60-wifi-mgr prepare >/dev/null 2>&1 || :
 	[ -x /usr/libexec/u60-perf-tune.sh ] && /usr/libexec/u60-perf-tune.sh runtime >/dev/null 2>&1 || :
 
-	if [ -f /var/run/hostapd-u60/wlan0.conf ] || [ -f /var/run/hostapd-u60/wlan2.conf ]; then
+	if [ -f /var/run/hostapd-u60/wlan0.conf ] || [ -f /var/run/hostapd-u60/wlan2.conf ] || [ -f /var/run/hostapd-u60/wlan2-link0.conf ]; then
 		procd_open_instance hostapd_ap
 		procd_set_param command /usr/libexec/u60-wifi-hapd.sh
 		procd_set_param respawn 3600 5 0
@@ -43,7 +43,10 @@ stop_service() {
 		comm="$(cat "$p/comm" 2>/dev/null || :)"
 		case "$comm" in
 			hostapd|wpa_supplicant|ld-musl-aarch64|u60-wifi-hapd*|u60-wifi-sta*)
-				if grep -qaE "/var/run/hostapd-u60/|/proc/1/root/usr/sbin/(hostapd|wpa_supplicant)|/usr/sbin/(hostapd|wpa_supplicant)" "$c" 2>/dev/null; then
+				# Only touch instances started by this project. The OpenWrt wpad service
+				# owns /var/run/hostapd/global and /var/run/wpa_supplicant/global; killing
+				# those sends wpad into a respawn loop (Failed to initialize wpa_supplicant).
+				if grep -qaE "/var/run/hostapd-u60/|/tmp/\.u60-hostapd|/tmp/wlan2-mlo-fallback\.conf" "$c" 2>/dev/null; then
 					kill "$pid" 2>/dev/null || :
 				fi
 				;;

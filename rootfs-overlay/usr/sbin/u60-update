@@ -450,7 +450,16 @@ cmd_worker() {
 	IPID=""
 
 	cleanup_worker() {
-		[ -n "$IPID" ] && kill -TERM "$IPID" 2>/dev/null
+		if [ -n "$IPID" ]; then
+			# The installer writes boot/system partitions. Killing it between a
+			# partial dd and its own restore branch leaves a half-written slot
+			# with no automatic rollback, so let it finish instead.
+			if [ "${J_STAGE:-}" = "install" ]; then
+				info "[WARN] 安装阶段收到终止信号：等待安装脚本自然结束，不中断写盘。"
+				return 0
+			fi
+			kill -TERM "$IPID" 2>/dev/null
+		fi
 		if [ "$(cfg_get keep_package 0)" != "1" ]; then
 			rm -f "$PKG_FILE" 2>/dev/null
 		fi
@@ -579,10 +588,22 @@ cmd_log() {
 }
 
 cmd_cancel() {
+	FORCE_CANCEL=0
+	while [ "$#" -gt 0 ]; do
+		case "$1" in
+			--force) FORCE_CANCEL=1; shift ;;
+			*) die "未知参数: $1" ;;
+		esac
+	done
 	if ! job_alive; then
 		job_set state=cancelled finished_at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)"
 		printf 'job=cancelled\n'
 		return 0
+	fi
+	# Cancelling mid-install would SIGTERM u60-install.sh while it owns the
+	# eMMC slots; the installer's restore path only runs on its own dd failure.
+	if [ "$(job_get stage)" = "install" ] && [ "$FORCE_CANCEL" != "1" ]; then
+		die "安装阶段不能取消：安装脚本正在写入启动/系统分区，中断可能留下半写分区。请等待完成（u60-update log 查看进度）；确需强制中断请用: u60-update cancel --force"
 	fi
 	_p="$(job_get pid)"
 	kill -TERM "$_p" 2>/dev/null
@@ -622,7 +643,7 @@ usage() {
   status                           输出检查结果与后台任务状态 (key=value)
   notes                            输出最近一次检查得到的更新说明
   log [行数]                       输出升级日志尾部 (默认 120 行)
-  cancel                           取消正在运行的后台升级任务
+  cancel [--force]                 取消后台升级任务（安装阶段需 --force）
   set-url <URL>                    设置更新清单地址 (http/https)
   version-cmp <A> <B>              版本比较，输出 -1 / 0 / 1
 EOF
