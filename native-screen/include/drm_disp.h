@@ -34,6 +34,7 @@ typedef struct {
 int  drm_disp_open_alloc(drm_disp_t *d);
 int  drm_disp_activate(drm_disp_t *d);
 void drm_disp_drop_master(drm_disp_t *d);
+void drm_disp_finish_handoff(void);
 
 /* Returns 0 on success, negative errno-style code on failure. */
 int  drm_disp_init(drm_disp_t *d);

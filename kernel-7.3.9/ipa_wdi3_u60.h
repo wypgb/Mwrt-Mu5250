@@ -101,9 +101,12 @@ int ipa_u60_wdi3_register_wlan(const struct ipa_u60_wdi3_wlan_params *params);
 void ipa_u60_wdi3_unregister_wlan(void *priv);
 
 void ipa_u60_wdi3_register_vdev(struct net_device *ndev, u8 vdev_id, const u8 *mac);
+void ipa_u60_wdi3_register_sta_vdev(struct net_device *ndev, u8 vdev_id, const u8 *mac);
 void ipa_u60_wdi3_unregister_vdev(u8 vdev_id);
 void ipa_u60_wdi3_sync_peer(u8 vdev_id, u16 peer_id, u16 ast_hash,
 			    const u8 *sta_mac, bool add);
+void ipa_u60_wdi3_sync_sta_peer(u8 vdev_id, u16 peer_id, u16 ast_hash,
+				const u8 *bssid, bool add);
 unsigned long ipa_u60_wdi3_get_peer_last_active(const u8 *sta_mac);
 bool ipa_u60_wdi3_pipes_active(void);
 bool ipa_u60_wdi3_ep1_owned(void);
@@ -150,9 +153,13 @@ static inline int ipa_u60_wdi3_register_wlan(const struct ipa_u60_wdi3_wlan_para
 static inline void ipa_u60_wdi3_unregister_wlan(void *priv) {}
 static inline void ipa_u60_wdi3_register_vdev(struct net_device *ndev,
 					      u8 vdev_id, const u8 *mac) {}
+static inline void ipa_u60_wdi3_register_sta_vdev(struct net_device *ndev,
+						  u8 vdev_id, const u8 *mac) {}
 static inline void ipa_u60_wdi3_unregister_vdev(u8 vdev_id) {}
 static inline void ipa_u60_wdi3_sync_peer(u8 vdev_id, u16 peer_id, u16 ast_hash,
 					  const u8 *sta_mac, bool add) {}
+static inline void ipa_u60_wdi3_sync_sta_peer(u8 vdev_id, u16 peer_id, u16 ast_hash,
+					      const u8 *bssid, bool add) {}
 static inline unsigned long ipa_u60_wdi3_get_peer_last_active(const u8 *sta_mac)
 {
 	return 0;

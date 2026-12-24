@@ -2325,8 +2325,71 @@ if (cmd == 'signaling') {
 	let sub = lc(ARGV[1] || 'status');
 	if (!(sub in ['status', 'enable', 'disable', '1', '0', 'on', 'off', 'true', 'false']))
 		sub = 'status';
-	let out = trim(sh(`/usr/sbin/u60-ipa-accel ${sub}`));
-	print((out && length(out) > 2) ? out + '\n' : '{"ok":false,"error":"u60-ipa-accel unavailable"}\n');
+	if (sub == 'status' && !fs.access('/dev/ipa') && fs.access('/sys/class/net/rmnet_ipa0') && fs.access('/tmp/run/u60-ipa-ft.synced')) {
+		let en = !fs.access(`${STATE_DIR}/ipa-accel.disabled`);
+		let fw_raw = fs.readfile('/etc/config/firewall') || '';
+		let fo = (index(fw_raw, "flow_offloading '1'") >= 0 || index(fw_raw, 'flow_offloading 1') >= 0);
+		let act = en && fo;
+		let off_cnt = 0;
+		let ct_raw = fs.readfile('/proc/net/nf_conntrack') || '';
+		for (let ln in split(ct_raw, '\n')) {
+			if (index(ln, '[OFFLOAD]') >= 0) off_cnt++;
+		}
+		let cfg = act ? `IPAv6.0-DDRNAT+WDI3_V2+HW-FT(${off_cnt})` : '0';
+		let krel = trim(fs.readfile('/proc/sys/kernel/osrelease') || '7.3.9-u60pro');
+		let wan_if = 'rmnet_data0';
+		let env_raw = fs.readfile('/tmp/run/u60-5g.env') || '';
+		let m;
+		if ((m = match(env_raw, /(^|\n)WAN_IFACE=([^\r\n]+)/))) wan_if = trim(m[2]);
+		let irx = +(trim(fs.readfile('/sys/class/net/rmnet_ipa0/statistics/rx_bytes') || fs.readfile('/sys/class/net/rmnet_data0/statistics/rx_bytes') || '0'));
+		let itx = +(trim(fs.readfile('/sys/class/net/rmnet_ipa0/statistics/tx_bytes') || fs.readfile('/sys/class/net/rmnet_data0/statistics/tx_bytes') || '0'));
+		let irp = +(trim(fs.readfile('/sys/class/net/rmnet_ipa0/statistics/rx_packets') || fs.readfile('/sys/class/net/rmnet_data0/statistics/rx_packets') || '0'));
+		let itp = +(trim(fs.readfile('/sys/class/net/rmnet_ipa0/statistics/tx_packets') || fs.readfile('/sys/class/net/rmnet_data0/statistics/tx_packets') || '0'));
+		let wrx = 0, wtx = 0, wrp = 0, wtp = 0, f4 = 0, f6 = 0;
+		let wraw = fs.readfile('/sys/kernel/debug/ipa_wdi3_stats') || '';
+		for (let wln in split(wraw, '\n')) {
+			if ((m = match(wln, /^hw_fnr_dl_v[46]_offload:\s+pkts=([0-9]+)\s+bytes=([0-9]+)/))) {
+				wrp += +m[1]; wrx += +m[2];
+			} else if ((m = match(wln, /^hw_fnr_ul_v[46]_offload:\s+pkts=([0-9]+)\s+bytes=([0-9]+)/))) {
+				wtp += +m[1]; wtx += +m[2];
+			} else if ((m = match(wln, /^active_(bi_v4_conns|ul_v4_flows):\s+([0-9]+)/))) {
+				f4 += +m[2];
+			} else if ((m = match(wln, /^active_(bi_v6_conns|ul_v6_flows):\s+([0-9]+)/))) {
+				f6 += +m[2];
+			}
+		}
+		if ((f4 + f6) > off_cnt) {
+			off_cnt = f4 + f6;
+			if (act) cfg = `IPAv6.0-DDRNAT+WDI3_V2+HW-FT(${off_cnt})`;
+		}
+		print(sprintf('%J\n', {
+			ok: true,
+			supported: true,
+			enabled: en,
+			active: act,
+			kernel_native: true,
+			ipacm_running: false,
+			ipacm_pid: 0,
+			wdi3_active: act,
+			wdi3_config: cfg,
+			ini_gipaconfig: cfg,
+			pkt_threshold: 4,
+			offload_flows: off_cnt,
+			offload_v4_flows: f4,
+			offload_v6_flows: f6,
+			wan_iface: wan_if,
+			hw_rx_bytes: irx + wrx,
+			hw_tx_bytes: itx + wtx,
+			hw_rx_pkts: irp + wrp,
+			hw_tx_pkts: itp + wtp,
+			wdi3_rx_bytes: wrx,
+			wdi3_tx_bytes: wtx,
+			kernel: krel
+		}));
+	} else {
+		let out = trim(sh(`/usr/sbin/u60-ipa-accel ${sub}`));
+		print((out && length(out) > 2) ? out + '\n' : '{"ok":false,"error":"u60-ipa-accel unavailable"}\n');
+	}
 } else if (cmd == 'screen-set') {
 	let raw = ARGV[1] || '{}';
 	let p = safe_json(raw, {});
@@ -3070,6 +3133,7 @@ if (cmd == 'signaling') {
 	}
 
 	fs.writefile('/tmp/u60-rev-chg.mode', `${m}\n`);
+	fs.writefile('/tmp/.u60-usb-kick', '1\n');
 	// Delegate all Type-C PR_Swap/DR_Swap, SY6998 online_mbb & UDC transitions exclusively
 	// to u60-modemd's single-owner state machine so CLI calls never race with daemon ticks.
 	print(sprintf('%J\n', { ok: true, rev_chg_mode: m }));

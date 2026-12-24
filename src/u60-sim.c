@@ -242,8 +242,10 @@ static const char *current_card(const struct status *s)
     const char *selected = state(s);
     if (strcmp(selected, "both")) return selected;
 
-    FILE *fp = fopen("/tmp/run/u60-5g.env", "r");
-    if (fp) {
+    static const char *const paths[] = { "/tmp/run/u60-5g.env", "/tmp/u60-5g.state" };
+    for (size_t i = 0; i < 2; ++i) {
+        FILE *fp = fopen(paths[i], "r");
+        if (!fp) continue;
         const char *live = wds_card(fp);
         fclose(fp);
         if (live) return live;

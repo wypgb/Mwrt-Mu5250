@@ -1008,21 +1008,26 @@ int gfx_fonts_init(void)
     static const char *const ui_paths[] = {
         "/proc/1/root/usr/ui/fonts/ZTEZhengYuan.ttf",
         "/usr/ui/fonts/ZTEZhengYuan.ttf",
+        "/stage/lower/usr/ui/fonts/ZTEZhengYuan.ttf",
         "/tmp/preview-fonts/ui.ttf",
         "/proc/1/root/usr/ui/fonts/Roboto.ttf",
+        "/stage/lower/usr/ui/fonts/Roboto.ttf",
         NULL
     };
     static const char *const latin_paths[] = {
         "/proc/1/root/usr/ui/fonts/Roboto.ttf",
         "/usr/ui/fonts/Roboto.ttf",
+        "/stage/lower/usr/ui/fonts/Roboto.ttf",
         "/tmp/preview-fonts/latin.ttf",
         NULL
     };
     static const char *const num_paths[] = {
         "/proc/1/root/usr/ui/fonts/Oswald-Regular.ttf",
         "/usr/ui/fonts/Oswald-Regular.ttf",
+        "/stage/lower/usr/ui/fonts/Oswald-Regular.ttf",
         "/tmp/preview-fonts/num.ttf",
         "/proc/1/root/usr/ui/fonts/Roboto.ttf",
+        "/stage/lower/usr/ui/fonts/Roboto.ttf",
         NULL
     };
 

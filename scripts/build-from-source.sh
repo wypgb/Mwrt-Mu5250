@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # ==============================================================================
 # End-to-End Pure-Source Build Script for U60 Pro (MU5250) Mwrt 7.3.9
-# (Mainline Linux 7.3.9 + OpenWrt 25.12.6 + Dual-Slot Stock-OS Installer)
+# (Mainline Linux 7.3.9 + OpenWrt 25.12.7 + Dual-Slot Stock-OS Installer)
 #
 # Usage (Ubuntu 22.04 / 24.04 x86_64 or arm64 with clang / lld / llvm):
 #   1. ./scripts/extract-stock-firmware.sh root@192.168.0.1
@@ -30,7 +30,7 @@ FT_DIR="${FT_DIR:-$WORK_DIR/freetype-musl}"
 OUT_BIN_DIR="$REPO_ROOT/bin"
 OUT_BUILD_DIR="$REPO_ROOT/build"
 KDIR="$REPO_ROOT/kernel-7.3.9"
-OPENWRT_TAG="${OPENWRT_TAG:-v25.12.6}"
+OPENWRT_TAG="${OPENWRT_TAG:-v25.12.7}"
 FT_VER="2.13.3"
 JOBS="${JOBS:-$(nproc 2>/dev/null || sysctl -n hw.ncpu 2>/dev/null || echo 4)}"
 
@@ -134,12 +134,15 @@ if [ "$DOWNLOAD_ONLY" = "1" ]; then
 fi
 
 # ------------------------------------------------------------------------------
-# Step 1: Build OpenWrt 25.12.6 Base Rootfs & Toolchain (aarch64_generic / musl)
+# Step 1: Build OpenWrt 25.12.7 Base Rootfs & Toolchain (aarch64_generic / musl)
 # ------------------------------------------------------------------------------
 if [ "$BINS_ONLY" = "0" ]; then
     echo "==> [1/6] Preparing OpenWrt ($OPENWRT_TAG) source tree in $OPENWRT_DIR ..."
     if [ ! -d "$OPENWRT_DIR/.git" ]; then
         git clone --depth 1 -b "$OPENWRT_TAG" https://github.com/openwrt/openwrt.git "$OPENWRT_DIR"
+    elif [ "$(git -C "$OPENWRT_DIR" describe --tags --exact-match 2>/dev/null || true)" != "$OPENWRT_TAG" ]; then
+        git -C "$OPENWRT_DIR" fetch --depth 1 origin "refs/tags/$OPENWRT_TAG:refs/tags/$OPENWRT_TAG"
+        git -C "$OPENWRT_DIR" checkout -f "$OPENWRT_TAG"
     fi
 
     pushd "$OPENWRT_DIR" >/dev/null
@@ -169,7 +172,7 @@ if [ "$BINS_ONLY" = "0" ]; then
         echo "ERROR: Built OpenWrt rootfs.tar.gz not found under bin/targets/armsr/armv8/" >&2
         exit 1
     fi
-    cp -f "$RAW_ROOTFS" "$OUT_BUILD_DIR/openwrt-25.12.6-stage5-raw-rootfs.tar.gz"
+    cp -f "$RAW_ROOTFS" "$OUT_BUILD_DIR/openwrt-25.12.7-stage5-raw-rootfs.tar.gz"
 
     TGT_ROOT="$(ls -d build_dir/target-aarch64_generic_musl*/root-armsr | head -n 1)"
     cp -f "$TGT_ROOT/sbin/procd" "$OUT_BIN_DIR/procd"

@@ -1,5 +1,5 @@
 /*
- * ui_main.c - 60 FPS Pure Native Frosted-Glass Touchscreen UI for U60 Pro (OpenWrt 25.12.6)
+ * ui_main.c - 60 FPS Pure Native Frosted-Glass Touchscreen UI for U60 Pro (OpenWrt 25.12.7)
  *             FreeType Vector Typography + Starry Earth Horizon + 5 Main Pages + 11 Subpages
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
@@ -2322,10 +2322,16 @@ static int build_cover_notifs(const u60_state_t *s, ui_nav_t *nv,
             if (cl->wired) {
                 const char *ub = (cl->band[0] && strcmp(cl->band, "有线") != 0) ? cl->band : "USB-CDC-NCM";
                 snprintf(it->line1, sizeof(it->line1), "%s · 在线终端 %d 台", ub, s->client_n);
-                if (dl_mbps > 0)
-                    snprintf(it->line2, sizeof(it->line2), "IP %s · ↓ %d Mbps", cl->ip, dl_mbps);
-                else
+                if (dl_mbps >= 1000) {
+                    if (dl_mbps % 1000 == 0)
+                        snprintf(it->line2, sizeof(it->line2), "IP %s · ↓ %dGbps", cl->ip, dl_mbps / 1000);
+                    else
+                        snprintf(it->line2, sizeof(it->line2), "IP %s · ↓ %.1fGbps", cl->ip, dl_mbps / 1000.0);
+                } else if (dl_mbps > 0) {
+                    snprintf(it->line2, sizeof(it->line2), "IP %s · ↓ %dMbps", cl->ip, dl_mbps);
+                } else {
                     snprintf(it->line2, sizeof(it->line2), "IP %s · USB 以太网已连接", cl->ip);
+                }
             } else {
                 snprintf(it->line1, sizeof(it->line1), "%s 无线接入 · 在线终端 %d 台",
                          cl->band[0] ? cl->band : "5G", s->client_n);
@@ -3249,12 +3255,16 @@ static void draw_page_wifi(gfx_ctx_t *g, const u60_state_t *s, const ui_nav_t *n
     }
 
     /* Row 4: 3 Bottom Action Tiles (y=372, h=68) */
-    int txp = s->wf_txp[1] > 0 ? s->wf_txp[1] : 22;
+    int txp = s->wf_txp[btab] > 0 ? s->wf_txp[btab] : (s->wf_txp[1] > 0 ? s->wf_txp[1] : 30);
     int chprobe_busy = s->chprobe_scanning || ms_before(now_ms, s->chprobe_pend_until);
-    const char *p_mode = txp >= 22 ? "高功率" : (txp >= 18 ? "标准" : "节能");
+    const char *p_mode = (txp >= 29) ? "高功率" :
+                         ((txp >= 26) ? "强劲" :
+                         ((txp >= 23) ? "增强" :
+                         ((txp >= 20) ? "均衡" :
+                         ((txp >= 17) ? "标准" : "节能"))));
     const char *t_titles[3] = { "发射功率", "国家地区", "信道探测" };
     char s0[24], s1[24], s2[24];
-    snprintf(s0, sizeof(s0), "%s %ddBm", p_mode, txp);
+    snprintf(s0, sizeof(s0), "%s %ddB", p_mode, txp);
     snprintf(s1, sizeof(s1), "%s", s->wifi_country[0] ? s->wifi_country : "CN");
     if (chprobe_busy)
         snprintf(s2, sizeof(s2), "探测中...");
@@ -4584,28 +4594,33 @@ static int draw_sub_netctl(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, 
 static int draw_sub_wifi_cfg(gfx_ctx_t *g, const u60_state_t *s, uint32_t now_ms, const gfx_theme_t *th)
 {
     int y = 72;
-    int txp = s->wf_txp[1] > 0 ? s->wf_txp[1] : 20;
+    int txp = s->wf_txp[1] > 0 ? s->wf_txp[1] : (s->wf_txp[0] > 0 ? s->wf_txp[0] : 30);
     int cfg_busy = ms_before(now_ms, s->wf_cfg_pend_until);
 
-    gfx_glass_card(g, 10, y, 300, 84, 16, cfg_busy);
+    gfx_glass_card(g, 10, y, 300, 122, 16, cfg_busy);
     gfx_text_vcenter(g, FONT_UI, 13, 22, y + 22, "无线发射功率", th->txt_main, 255, ALIGN_LEFT);
     if (cfg_busy) {
         gfx_spinner(g, 290.0f, (float)(y + 22), 5.2f, 1.6f, now_ms, RGB(96, 165, 250));
         gfx_text_vcenter(g, FONT_UI, 11, 278, y + 22, "配置中", RGB(118, 182, 255), 245, ALIGN_RIGHT);
+    } else {
+        char cur_s[24];
+        snprintf(cur_s, sizeof(cur_s), "当前 %d dB", txp);
+        gfx_text_vcenter(g, FONT_UI, 11, 296, y + 22, cur_s, th->txt_muted, 240, ALIGN_RIGHT);
     }
-    static const int p_dbm[4] = { 14, 18, 21, 24 };
-    static const char *const p_lbl[4] = { "节能 14", "标准 18", "增强 21", "高功率 24" };
-    for (int i = 0; i < 4; i++) {
-        int bx = 20 + i * 71;
+    static const int p_dbm[6] = { 14, 18, 21, 24, 27, 30 };
+    static const char *const p_lbl[6] = { "节能 14", "标准 18", "均衡 21", "增强 24", "强劲 27", "高功率 30" };
+    for (int i = 0; i < 6; i++) {
+        int col = i % 3, row = i / 3;
+        int bx = 20 + col * 95, by = y + 42 + row * 36;
         int on = (abs(txp - p_dbm[i]) <= 1);
-        gfx_round_rect(g, bx, y + 42, 65, 28, 10,
+        gfx_round_rect(g, bx, by, 88, 28, 10,
                        on ? RGB(59, 130, 246) : RGB(255, 255, 255), on ? 230 : 22,
                        RGB(255, 255, 255), 32);
-        gfx_text_vcenter(g, FONT_UI, 11, bx + 32, y + 56, p_lbl[i],
+        gfx_text_vcenter(g, FONT_UI, 11, bx + 44, by + 14, p_lbl[i],
                          on ? RGB(255, 255, 255) : th->txt_sub, 255, ALIGN_CENTER);
-        gfx_hit_add(g, bx, y + 40, 65, 32, ACT_WIFI_TXP, p_dbm[i]);
+        gfx_hit_add(g, bx, by, 88, 28, ACT_WIFI_TXP, p_dbm[i]);
     }
-    y += 94;
+    y += 132;
 
     gfx_glass_card(g, 10, y, 300, 128, 16, 0);
     gfx_text_vcenter(g, FONT_UI, 12, 22, y + 22, "国家与地区代码（US / HK 支持 6GHz 320MHz）", th->txt_main, 255, ALIGN_LEFT);
@@ -4967,9 +4982,12 @@ static int draw_sub_clients(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme_
         /* Right Bottom: Client Downlink Negotiated Rate (AP TX -> Client RX) */
         int dl_mbps = (cl->tx_mbps > 0) ? cl->tx_mbps : cl->rate_mbps;
         if (cl->wired) {
-            if (dl_mbps >= 1000)
-                snprintf(buf, sizeof(buf), "↓ %.0f Gbps", dl_mbps / 1000.0);
-            else if (dl_mbps > 0)
+            if (dl_mbps >= 1000) {
+                if (dl_mbps % 1000 == 0)
+                    snprintf(buf, sizeof(buf), "↓ %d Gbps", dl_mbps / 1000);
+                else
+                    snprintf(buf, sizeof(buf), "↓ %.1f Gbps", dl_mbps / 1000.0);
+            } else if (dl_mbps > 0)
                 snprintf(buf, sizeof(buf), "↓ %d Mbps", dl_mbps);
             else
                 snprintf(buf, sizeof(buf), "USB 以太网");
@@ -5671,7 +5689,7 @@ static int draw_sub_charts(gfx_ctx_t *g, const u60_state_t *s, const gfx_theme_t
     gfx_glass_card(g, 10, y, 300, 68, 16, 0);
     snprintf(buf, sizeof(buf), "可用内存 %d MB / 总计 %d MB", s->mem_avail_mb, s->mem_total_mb);
     gfx_text_vcenter(g, FONT_UI, 13, 22, y + 24, buf, th->txt_main, 255, ALIGN_LEFT);
-    snprintf(buf, sizeof(buf), "Mwrt 25.12.6 · 内核 %s", s->kernel[0] ? s->kernel : "5.15.194");
+    snprintf(buf, sizeof(buf), "Mwrt 25.12.7 · 内核 %s", s->kernel[0] ? s->kernel : "5.15.194");
     gfx_text_vcenter(g, FONT_UI, 11, 22, y + 46, buf, th->txt_muted, 230, ALIGN_LEFT);
     return y + 80;
 }
@@ -7641,13 +7659,7 @@ int main(int argc, char **argv)
         usleep(35000);
     }
     backlight_set(st.brightness);
-    {
-        FILE *rfp = fopen("/dev/.u60-screen-ready", "w");
-        if (rfp) {
-            fputs("1\n", rfp);
-            fclose(rfp);
-        }
-    }
+    drm_disp_finish_handoff();
 
     int screen_on = 1;
     int passive_wake = 0;

@@ -176,6 +176,7 @@ struct qcom_qpic_drm {
 
 	struct mutex lock;
 	bool panel_on;
+	bool hw_takeover;
 	bool resume_panel_on;
 	bool clk_enabled;
 	bool vdd_enabled;
@@ -446,6 +447,35 @@ static int qpic_power_on_Locked(struct qcom_qpic_drm *qd)
 		gpiod_set_value_cansleep(qd->tp_pwr_gpiod, 1);
 	if (qd->panel_pwr_gpiod)
 		gpiod_set_value_cansleep(qd->panel_pwr_gpiod, 1);
+
+	/*
+	 * Seamless bootloader takeover: if ABL already initialized ST77926 and left
+	 * QPIC LCDC active, claim clocks/regulators/BAM mode without pulsing hardware
+	 * PIN_RESET or clearing panel GRAM, avoiding any backlit black flash before
+	 * u60-bootsplash renders its first frame!
+	 */
+	if (qd->hw_takeover) {
+		u32 ctrl, cfg2;
+
+		qd->hw_takeover = false;
+		if (qd->ebi2_boot_sel) {
+			writel_relaxed(readl_relaxed(qd->ebi2_boot_sel) |
+				       SDX75_EBI2_BOOT_SELECT_BIT,
+				       qd->ebi2_boot_sel);
+		}
+		qpic_write(qd, QPIC_REG_LCDC_IRQ_CLR, 0xff);
+		qpic_write(qd, QPIC_REG_LCDC_IRQ_EN, 0);
+		qpic_write(qd, QPIC_REG_LCDC_CFG0, QPIC_CFG0_ST77926_16BPP);
+		cfg2 = (qpic_read(qd, QPIC_REG_LCDC_CFG2) & QPIC_CFG2_MASK_16BPP) |
+		       QPIC_CFG2_VAL_16BPP;
+		qpic_write(qd, QPIC_REG_LCDC_CFG2, cfg2);
+		ctrl = (qpic_read(qd, QPIC_REG_LCDC_CTRL) & ~0x3ffbU) | 0x309U;
+		if (qd->tx_chan)
+			ctrl |= BIT(1);
+		qpic_write(qd, QPIC_REG_LCDC_CTRL, ctrl);
+		qd->panel_on = true;
+		return 0;
+	}
 
 	usleep_range(20000, 22000);
 
@@ -765,14 +795,20 @@ static int qcom_qpic_probe(struct platform_device *pdev)
 
 	g_qpic_drm = qd;
 
-	/* Bring up panel immediately so bootsplash/fbdev/KMS has live panel ready */
+	/*
+	 * Preserve bootloader splash image across kernel boot if QPIC LCDC is already
+	 * enabled (BIT(0)), otherwise cold-init panel without clearing until first commit.
+	 */
 	mutex_lock(&qd->lock);
-	ret = qpic_power_on_Locked(qd);
-	if (!ret) {
-		memset(qd->tx_buf, 0, ST77926_FRAME_BYTES);
-		qpic_send_rect(qd, 0, 0, ST77926_WIDTH - 1, ST77926_HEIGHT - 1,
-			       ST77926_FRAME_BYTES);
+	if (qd->core_clk) {
+		clk_set_rate(qd->core_clk, QPIC_CORE_CLK_HZ);
+		if (clk_prepare_enable(qd->core_clk) == 0) {
+			qd->clk_enabled = true;
+			if (qpic_read(qd, QPIC_REG_LCDC_CTRL) & BIT(0))
+				qd->hw_takeover = true;
+		}
 	}
+	ret = qpic_power_on_Locked(qd);
 	mutex_unlock(&qd->lock);
 
 	ret = drm_dev_register(&qd->drm, 0);

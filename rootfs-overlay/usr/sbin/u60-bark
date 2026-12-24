@@ -1,6 +1,6 @@
 #!/usr/bin/ucode
 // SPDX-License-Identifier: GPL-3.0-or-later
-// u60-bark: Multi-Channel Incoming SMS & Call Push Forwarder for U60 Pro (OpenWrt 25.12.6)
+// u60-bark: Multi-Channel Incoming SMS & Call Push Forwarder for U60 Pro (OpenWrt 25.12.7)
 // Channels: Enterprise WeChat (WeCom), Telegram Bot (TG), SMTP Email, Custom Webhook / DingTalk / Feishu (curl), & iOS Bark
 
 import * as fs from 'fs';

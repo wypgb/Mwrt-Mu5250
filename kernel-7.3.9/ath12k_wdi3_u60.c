@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: BSD-3-Clause-Clear
 /*
- * ZTE U60 Pro (MU5250 / SDX75 + WCN7850) ath12k Native WDI3_V2 Offload Glue
+ * U60 Pro (MU5250 / SDX75 + WCN7850) ath12k Native WDI3_V2 Offload Glue
  */
 
 #include <linux/dma-mapping.h>
@@ -173,7 +173,16 @@ static void ath12k_u60_wdi3_set_reo_remap(struct ath12k_base *ab, bool wdi3_enab
 		       (HAL_HASH_ROUTING_RING_SW4 << 28);
 		ath12k_hif_write32(ab, reo_base + HAL_REO1_DEST_RING_CTRL_IX_0, ix0);
 	} else {
+		ix0 = HAL_HASH_ROUTING_RING_SW1 |
+		      (HAL_HASH_ROUTING_RING_SW1 << 4) |
+		      (HAL_HASH_ROUTING_RING_SW2 << 8) |
+		      (HAL_HASH_ROUTING_RING_SW3 << 12) |
+		      (HAL_HASH_ROUTING_RING_SW2 << 16) |
+		      (HAL_HASH_ROUTING_RING_REL << 20) |
+		      (HAL_HASH_ROUTING_RING_FW << 24) |
+		      (HAL_HASH_ROUTING_RING_FW << 28);
 		ix23 = ath12k_u60_wdi3_host_reo_hash_map(ab);
+		ath12k_hif_write32(ab, reo_base + HAL_REO1_DEST_RING_CTRL_IX_0, ix0);
 	}
 
 	ath12k_hif_write32(ab, reo_base + HAL_REO1_DEST_RING_CTRL_IX_2, ix23);
@@ -794,7 +803,19 @@ void ath12k_u60_wdi3_on_vdev_start(struct ath12k_link_vif *arvif, bool restart)
 	ab = arvif->ar->ab;
 	dp = ath12k_ab_to_dp(ab);
 	wdi3 = dp->u60_wdi3;
-	if (!wdi3 || ahvif->vdev_type != WMI_VDEV_TYPE_AP)
+	if (!wdi3)
+		return;
+
+	if (ahvif->vdev_type == WMI_VDEV_TYPE_STA) {
+		vif = ath12k_ahvif_to_vif(ahvif);
+		wdev = ieee80211_vif_to_wdev(vif);
+		if (wdev && wdev->netdev)
+			ipa_u60_wdi3_register_sta_vdev(wdev->netdev, arvif->vdev_id,
+						       vif->addr);
+		return;
+	}
+
+	if (ahvif->vdev_type != WMI_VDEV_TYPE_AP)
 		return;
 
 	vif = ath12k_ahvif_to_vif(ahvif);
@@ -845,7 +866,8 @@ void ath12k_u60_wdi3_on_vdev_delete(struct ath12k_link_vif *arvif)
 }
 
 static void ath12k_u60_wdi3_lookup_and_sync_peer(struct ath12k_link_vif *arvif,
-						 const u8 *addr, bool add)
+						 const u8 *addr, bool add,
+						 bool is_sta)
 {
 	u16 peer_id = 0, ast_hash = 0;
 
@@ -870,12 +892,17 @@ static void ath12k_u60_wdi3_lookup_and_sync_peer(struct ath12k_link_vif *arvif,
 		spin_unlock_bh(&dp->dp_lock);
 
 		ath12k_info(ab,
-			    "u60_wdi3: sync peer vdev=%u peer_id=%u ast_hash=0x%x mac=%pM add=%d\n",
+			    "u60_wdi3: sync %s peer vdev=%u peer_id=%u ast_hash=0x%x mac=%pM add=%d\n",
+			    is_sta ? "sta" : "ap",
 			    arvif->vdev_id, peer_id, ast_hash, addr, add);
 	}
 
-	ipa_u60_wdi3_sync_peer(arvif ? arvif->vdev_id : 0,
-			       peer_id, ast_hash, addr, add);
+	if (is_sta)
+		ipa_u60_wdi3_sync_sta_peer(arvif ? arvif->vdev_id : 0,
+					   peer_id, ast_hash, addr, add);
+	else
+		ipa_u60_wdi3_sync_peer(arvif ? arvif->vdev_id : 0,
+				       peer_id, ast_hash, addr, add);
 }
 
 void ath12k_u60_wdi3_on_peer_evicted(const u8 *addr)
@@ -896,6 +923,45 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 	unsigned long links;
 	u8 link_id;
 
+	if (vif->type == NL80211_IFTYPE_STATION) {
+		if ((old_state == IEEE80211_STA_AUTH &&
+		     new_state == IEEE80211_STA_ASSOC) ||
+		    (old_state == IEEE80211_STA_ASSOC &&
+		     new_state == IEEE80211_STA_AUTHORIZED)) {
+			links = ahsta->links_map ? ahsta->links_map : BIT(0);
+			for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+				const u8 *laddr;
+
+				arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
+				arsta = wiphy_dereference(hw->wiphy, ahsta->link[link_id]);
+				if (!arvif)
+					continue;
+				laddr = arsta ? arsta->addr : sta->addr;
+				ath12k_u60_wdi3_lookup_and_sync_peer(arvif, laddr,
+								     true, true);
+				if (arsta && !ether_addr_equal(arsta->addr, sta->addr))
+					ath12k_u60_wdi3_lookup_and_sync_peer(arvif,
+									     sta->addr,
+									     true,
+									     true);
+			}
+		} else if (old_state == IEEE80211_STA_ASSOC &&
+			   new_state == IEEE80211_STA_AUTH) {
+			links = ahsta->links_map ? ahsta->links_map : BIT(0);
+			for_each_set_bit(link_id, &links, IEEE80211_MLD_MAX_NUM_LINKS) {
+				arvif = wiphy_dereference(hw->wiphy, ahvif->link[link_id]);
+				arsta = wiphy_dereference(hw->wiphy, ahsta->link[link_id]);
+				if (arsta)
+					ath12k_u60_wdi3_lookup_and_sync_peer(arvif,
+									     arsta->addr,
+									     false,
+									     true);
+			}
+			ipa_u60_wdi3_sync_sta_peer(0, 0, 0, sta->addr, false);
+		}
+		return;
+	}
+
 	if (vif->type != NL80211_IFTYPE_AP)
 		return;
 
@@ -910,11 +976,12 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 			if (!arvif)
 				continue;
 			laddr = arsta ? arsta->addr : sta->addr;
-			ath12k_u60_wdi3_lookup_and_sync_peer(arvif, laddr, true);
+			ath12k_u60_wdi3_lookup_and_sync_peer(arvif, laddr, true, false);
 			if (arsta && !ether_addr_equal(arsta->addr, sta->addr))
 				ath12k_u60_wdi3_lookup_and_sync_peer(arvif,
 								     sta->addr,
-								     true);
+								     true,
+								     false);
 		}
 	} else if (old_state == IEEE80211_STA_AUTHORIZED &&
 		   new_state == IEEE80211_STA_ASSOC) {
@@ -931,6 +998,7 @@ void ath12k_u60_wdi3_on_sta_state(struct ieee80211_hw *hw,
 			if (arsta)
 				ath12k_u60_wdi3_lookup_and_sync_peer(arvif,
 								     arsta->addr,
+								     false,
 								     false);
 		}
 		if (!evicted)

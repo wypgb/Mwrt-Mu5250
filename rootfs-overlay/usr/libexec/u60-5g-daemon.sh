@@ -359,10 +359,12 @@ unset U60_CALL_USER U60_CALL_PASS U60_CALL_AUTH
 # Apply user APN & PDP / PDU protocol configuration
 APN_ARGS=""
 auto_apn=""
-if [ "$SUB" != "2" ] && { [ "$cfg_mode" != "manual" ] || [ -z "$cfg_apn" ]; }; then
+if [ "$cfg_mode" != "manual" ] || [ -z "$cfg_apn" ]; then
 	imsi_cur=""
+	uim_slot="external"
+	[ "$SUB" = "2" ] && uim_slot="internal"
 	if [ -x /usr/sbin/u60-nas-ctl ]; then
-		ef_hex="$(/usr/sbin/u60-nas-ctl uim-read-ef external imsi 2>/dev/null || :)"
+		ef_hex="$(/usr/sbin/u60-nas-ctl uim-read-ef "$uim_slot" imsi 2>/dev/null || :)"
 		imsi_cur="$(printf '%s\n' "$ef_hex" | awk '/^[0-9a-fA-F]{16,}$/ {
 			s = substr($0, 3, 1)
 			for (i = 5; i + 1 <= length($0); i += 2) {
@@ -383,18 +385,32 @@ if [ "$SUB" != "2" ] && { [ "$cfg_mode" != "manual" ] || [ -z "$cfg_apn" ]; }; t
 		46015*)                                           auto_apn="cbnet" ;;
 		[0-9][0-9][0-9][0-9][0-9]*)                       auto_apn="" ;;
 		*)
-			srv_out="$(qmicli -d qrtr://3 --nas-get-serving-system 2>/dev/null || :)"
-			if ! printf '%s\n' "$srv_out" | grep -q "Roaming status: 'on'"; then
-				mcc_cur="$(printf '%s\n' "$srv_out" | sed -n "s/.*MCC: '\([0-9]*\)'.*/\1/p" | head -n 1)"
-				mnc_cur="$(printf '%s\n' "$srv_out" | sed -n "s/.*MNC: '\([0-9]*\)'.*/\1/p" | head -n 1)"
-				if [ "$mcc_cur" = "460" ]; then
-					case "$mnc_cur" in
-						0|00|2|02|4|04|7|07|8|08|13|20) auto_apn="cmnet" ;;
-						1|01|6|06|9|09|10)              auto_apn="3gnet" ;;
-						3|03|5|05|11|12)                auto_apn="ctnet" ;;
-						15)                             auto_apn="cbnet" ;;
-					esac
+			if [ "$SUB" = "2" ] && [ -x /usr/sbin/u60-nas-ctl ]; then
+				np_out="$(/usr/sbin/u60-nas-ctl nas-poll internal 2>/dev/null || :)"
+				if ! printf '%s\n' "$np_out" | grep -q '"roaming":true'; then
+					mcc_cur="$(printf '%s\n' "$np_out" | sed -n 's/.*"mcc":"\([0-9]*\)".*/\1/p' | head -n 1)"
+					mnc_cur="$(printf '%s\n' "$np_out" | sed -n 's/.*"mnc":"\([0-9]*\)".*/\1/p' | head -n 1)"
+				else
+					mcc_cur=""
+					mnc_cur=""
 				fi
+			else
+				srv_out="$(qmicli -d qrtr://3 --nas-get-serving-system 2>/dev/null || :)"
+				if ! printf '%s\n' "$srv_out" | grep -q "Roaming status: 'on'"; then
+					mcc_cur="$(printf '%s\n' "$srv_out" | sed -n "s/.*MCC: '\([0-9]*\)'.*/\1/p" | head -n 1)"
+					mnc_cur="$(printf '%s\n' "$srv_out" | sed -n "s/.*MNC: '\([0-9]*\)'.*/\1/p" | head -n 1)"
+				else
+					mcc_cur=""
+					mnc_cur=""
+				fi
+			fi
+			if [ "$mcc_cur" = "460" ]; then
+				case "$mnc_cur" in
+					0|00|2|02|4|04|7|07|8|08|13|20) auto_apn="cmnet" ;;
+					1|01|6|06|9|09|10)              auto_apn="3gnet" ;;
+					3|03|5|05|11|12)                auto_apn="ctnet" ;;
+					15)                             auto_apn="cbnet" ;;
+				esac
 			fi
 			;;
 	esac
@@ -436,9 +452,16 @@ while [ "$nas_wait" -lt 25 ]; do
 	if [ -f /data/openwrt-custom/state/mobile-data.disabled ] || [ -f /data/openwrt-custom/state/airplane-mode.enabled ]; then
 		exit 0
 	fi
-	nas_ss="$(qmicli --device=qrtr://3 --nas-get-serving-system 2>/dev/null || :)"
-	if printf '%s\n' "$nas_ss" | grep -q "Registration state: 'registered'"; then
-		break
+	if [ "$SUB" = "2" ] && [ -x /usr/sbin/u60-nas-ctl ]; then
+		nas_ss="$(/usr/sbin/u60-nas-ctl nas-poll internal 2>/dev/null || :)"
+		if printf '%s\n' "$nas_ss" | grep -q '"registered":true'; then
+			break
+		fi
+	else
+		nas_ss="$(qmicli --device=qrtr://3 --nas-get-serving-system 2>/dev/null || :)"
+		if printf '%s\n' "$nas_ss" | grep -q "Registration state: 'registered'"; then
+			break
+		fi
 	fi
 	if [ "$nas_logged" = "0" ]; then
 		log "Waiting for modem NAS network registration before WDS dial..."
@@ -730,7 +753,8 @@ fi
 	[ -n "${IPV6_DNS1:-}" ] && [ "$IPV6_DNS1" != "::" ] && printf 'nameserver %s\n' "$IPV6_DNS1"
 	[ -n "${IPV6_DNS2:-}" ] && [ "$IPV6_DNS2" != "::" ] && printf 'nameserver %s\n' "$IPV6_DNS2"
 } > "/tmp/resolv.conf.d/resolv.conf.5g"
-if ! grep -q '^# u60-repeater$' "$RESOLV_AUTO" 2>/dev/null; then
+if ! grep -q '^# u60-repeater$' "$RESOLV_AUTO" 2>/dev/null && \
+   ! grep -q '"active":true' /tmp/run/u60-repeater.json 2>/dev/null; then
 	cp -f "/tmp/resolv.conf.d/resolv.conf.5g" "$RESOLV_AUTO"
 	killall -HUP dnsmasq 2>/dev/null || :
 fi

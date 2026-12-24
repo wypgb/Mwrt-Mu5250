@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Builds the Full OpenWrt 25.12.6 + Mainline Linux 7.3.9 Stage-0/Stage-1 Initramfs
+Builds the Full OpenWrt 25.12.7 + Mainline Linux 7.3.9 Stage-0/Stage-1 Initramfs
 (`build/mainline/initramfs-openwrt.cpio`) for U60 Pro (MU5250 / Qualcomm SDX75):
 
 Architecture:
@@ -13,7 +13,7 @@ Architecture:
       2. Overlays `ath12k` WCN7850 `board-2.bin` + firmware, `rmtfs`, `qrtr-lookup`,
          `u60-reboot-bootloader`, and `/sbin/u60-mainline-init` into RAM `/newroot`,
          while masking vendor `qcacld-3.0` `/usr/sbin/hostapd` & `/usr/sbin/wpa_supplicant`
-         so OpenWrt 25.12.6 automatically uses its native `wpad-openssl` on mainline `ath12k`.
+         so OpenWrt 25.12.7 automatically uses its native `wpad-openssl` on mainline `ath12k`.
       3. `exec switch_root /newroot /sbin/u60-mainline-init`.
   - Stage-1 (`/sbin/u60-mainline-init` running as PID 1):
       1. Mounts `/data`, `/firmware`, `/persist`, `/cache`, `/zteoverlay` (ro for MACs),
@@ -24,7 +24,7 @@ Architecture:
          bind-mounts `u60-usb-switch.sh` onto `/sbin/usb/compositions/usb_switch`.
       4. Starts `rmtfs` + `tftp_server` and boots SDX75 MPSS (`remoteproc0`, `recovery=enabled`).
       5. Configures `ath12k` `wlan0` + `wlan2` with factory MACs and `rmnet_ipa0` (`disable_ipv6=1`).
-      6. Launches OpenWrt 25.12.6 `/data/openwrt-custom/current/sbin/procd` (`PROCD_SUBREAPER=1`)
+      6. Launches OpenWrt 25.12.7 `/data/openwrt-custom/current/sbin/procd` (`PROCD_SUBREAPER=1`)
          inside a private mount namespace with `/etc/netns`, `/etc/netns`, and `/data/openwrt-custom`.
       7. Verifies 90s health check (`br-lan` 192.168.0.1 + SSH :22 + WebUI :80/:443) and enslaves `usb0`.
       8. `--mode test` (for zero-risk `fastboot boot` RAM soak): requires external SSH lease refresh
@@ -43,7 +43,7 @@ KDIR = pathlib.Path(__file__).resolve().parent
 ROOT = KDIR.parent
 _default_base_tar = ROOT / "build" / "mwrt-base-rootfs.tar.gz"
 if not _default_base_tar.is_file():
-    _default_base_tar = ROOT / "build" / "openwrt-25.12.6-stage5-raw-rootfs.tar.gz"
+    _default_base_tar = ROOT / "build" / "openwrt-25.12.7-stage5-raw-rootfs.tar.gz"
 BASE_TAR = pathlib.Path(os.environ.get("MWRT_BASE_TAR", str(_default_base_tar)))
 OUT_DIR = KDIR
 
@@ -270,6 +270,26 @@ if ! mount -t overlay overlay -o "lowerdir=/stage/lower,upperdir=/stage/rw/upper
 fi
 s0log "Mounted RAM OverlayFS on /newroot"
 
+mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/tmp /newroot/data /newroot/firmware /newroot/persist /newroot/cache /newroot/usr/sbin
+mount -t devtmpfs devtmpfs /newroot/dev 2>/dev/null || true
+mount -t proc proc /newroot/proc 2>/dev/null || true
+mount -t sysfs sysfs /newroot/sys 2>/dev/null || true
+mount -t tmpfs -o nosuid,nodev,noatime tmpfs /newroot/tmp 2>/dev/null || true
+if [ -f /ml-overlay/usr/sbin/u60-bootsplash ]; then
+    cp -pf /ml-overlay/usr/sbin/u60-bootsplash /newroot/usr/sbin/u60-bootsplash
+    chmod 0755 /newroot/usr/sbin/u60-bootsplash
+fi
+
+# Launch Mwrt 60 FPS DRM bootsplash inside /newroot (~2.10s) so it shares the exact
+# /tmp, /dev, /proc, /sys mounts with Stage-1 and OpenWrt across switch_root — zero black-screen gap!
+if ! grep -qiE '(^|[[:space:]])(androidboot\.mode|zte\.bootmode)=charger([[:space:]]|$)' /proc/cmdline 2>/dev/null && \
+   [ ! -f /stage/data/openwrt-custom/state/poweroff_charger_once ] && \
+   [ -x /newroot/usr/sbin/u60-bootsplash ]; then
+    echo "0|初始化系统环境" > /newroot/tmp/.u60-boot-stage 2>/dev/null || true
+    /bin/chroot /newroot /usr/sbin/u60-bootsplash >/dev/null 2>&1 </dev/null &
+    echo "$!" > /newroot/tmp/.u60-bootsplash.pid 2>/dev/null || true
+fi
+
 # Preserve factory wireless MACs from zteoverlay (read-only!) into RAM overlay
 if [ -b "$ZOV_DEV" ] && mount -t ext4 -o ro,noload "$ZOV_DEV" /stage/zteov 2>/dev/null; then
     _wsrc="/stage/zteov/etc-upper_a/config/wireless"
@@ -316,8 +336,6 @@ dmesg >> /stage/data/mainline-stage0.log 2>/dev/null || true
 sync
 umount /stage/data 2>/dev/null || true
 
-mkdir -p /newroot/proc /newroot/sys /newroot/dev /newroot/tmp /newroot/data /newroot/firmware /newroot/persist /newroot/cache
-mount --move /dev /newroot/dev 2>/dev/null || true
 umount /proc 2>/dev/null || true
 umount /sys 2>/dev/null || true
 
@@ -326,7 +344,7 @@ exec /sbin/switch_root /newroot /sbin/u60-mainline-init
 
 
 STAGE1_TEMPLATE = r"""#!/bin/sh
-# Stage-1 PID 1 Mainline Linux 7.3.9 Host Supervisor for U60 Pro (OpenWrt 25.12.6)
+# Stage-1 PID 1 Mainline Linux 7.3.9 Host Supervisor for U60 Pro (OpenWrt 25.12.7)
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 umask 022
 
@@ -348,12 +366,12 @@ msleep() {
 }
 
 mkdir -p /proc /sys /dev /tmp /run /var/run /data /firmware /persist /cache /usr/zte_web /etc_ro/manufacture /ztebat
-mount -t proc proc /proc 2>/dev/null || true
-mount -t sysfs sysfs /sys 2>/dev/null || true
-mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
+[ -d /proc/1 ] || mount -t proc proc /proc 2>/dev/null || true
+[ -d /sys/class ] || mount -t sysfs sysfs /sys 2>/dev/null || true
+[ -c /dev/zero ] || mount -t devtmpfs devtmpfs /dev 2>/dev/null || true
 mkdir -p /dev/pts /dev/shm /dev/binderfs /dev/ffs-diag /dev/usb-ffs/adb
-mount -t devpts devpts /dev/pts 2>/dev/null || true
-mount -t tmpfs -o nosuid,nodev,noatime tmpfs /tmp 2>/dev/null || true
+grep -q ' /dev/pts ' /proc/mounts 2>/dev/null || mount -t devpts devpts /dev/pts 2>/dev/null || true
+grep -q ' /tmp ' /proc/mounts 2>/dev/null || mount -t tmpfs -o nosuid,nodev,noatime tmpfs /tmp 2>/dev/null || true
 mkdir -p /sys/kernel/config /sys/kernel/debug /sys/fs/pstore /sys/fs/cgroup /sys/fs/bpf
 mount -t configfs configfs /sys/kernel/config 2>/dev/null || true
 mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null || true
@@ -427,8 +445,13 @@ elif [ "$_pon_ev" = "2" ] || [ "$_pon_boot" = "0x2" ] || [ "$_pon_boot" = "2" ] 
 fi
 
 _splash_started=0
-echo "0|初始化基带" > /tmp/.u60-boot-stage
-if [ "$_is_offmode_charger" != "1" ]; then
+[ -s /tmp/.u60-boot-stage ] || echo "0|初始化系统环境" > /tmp/.u60-boot-stage
+if [ "$_is_offmode_charger" = "1" ]; then
+    killall u60-bootsplash 2>/dev/null || true
+elif pidof u60-bootsplash >/dev/null 2>&1; then
+    pidof u60-bootsplash | awk '{print $1}' > /tmp/.u60-bootsplash.pid 2>/dev/null || true
+    _splash_started=1
+else
     for _bs in /usr/sbin/u60-bootsplash "$CUSTOM_BASE/bin/u60-bootsplash" "$ROOTFS/usr/sbin/u60-bootsplash"; do
         if [ -x "$_bs" ]; then
             LD_LIBRARY_PATH="$ROOTFS/usr/lib:$ROOTFS/lib:/usr/lib:/lib" "$_bs" >/dev/null 2>&1 </dev/null &
@@ -531,6 +554,7 @@ run_host_qmicli() {
 
 start_mpss_subsys() {
     [ "${_mpss_started:-0}" = "1" ] && return 0
+    [ "${_is_offmode_charger:-0}" = "1" ] || echo "1|初始化基带" > /tmp/.u60-boot-stage 2>/dev/null || true
     echo enabled > /sys/class/remoteproc/remoteproc0/recovery 2>/dev/null || true
     if [ "$BOOT_MODE" = "test" ]; then
         /usr/sbin/rmtfs -P -r -s </dev/null >/tmp/rmtfs.log 2>&1 &
@@ -601,7 +625,7 @@ if [ "$_is_offmode_charger" = "1" ]; then
         [ -w "$_gov" ] && echo schedutil > "$_gov" 2>/dev/null || true
     done
     run_host_qmicli -d qrtr://3 --dms-set-operating-mode=online
-    klog "Power-key hold detected from off-mode charger -> seamlessly resuming Mwrt 25.12.6 boot!"
+    klog "Power-key hold detected from off-mode charger -> seamlessly resuming Mwrt 25.12.7 boot!"
 fi
 
 # Ensure 60 FPS Mwrt u60-bootsplash is running on /dev/dri/card0 if not already started
@@ -686,7 +710,7 @@ fi
 start_mpss_subsys
 
 # 6. Prepare ath12k Wi-Fi 7 interfaces (wlan0 + wlan2) & rmnet_ipa0 (fast 150ms polling)
-echo "1|加载 Wi-Fi 7 驱动" > /tmp/.u60-boot-stage
+echo "2|加载 Wi-Fi 7 驱动" > /tmp/.u60-boot-stage
 w_try=0
 while [ ! -d /sys/class/net/wlan0 ] && [ "$w_try" -lt 100 ]; do
     w_try=$((w_try + 1))
@@ -714,8 +738,42 @@ done
 [ -f /proc/sys/net/ipv6/conf/rmnet_ipa0/disable_ipv6 ] && \
     echo 1 > /proc/sys/net/ipv6/conf/rmnet_ipa0/disable_ipv6 2>/dev/null || true
 
-# Prepare RAM-backed OverlayFS Sandbox for Mwrt 25.12.6 rootfs
-mkdir -p "$ML_OV" /tmp/u60-owrt-rw/upper /tmp/u60-owrt-rw/work /tmp/u60-owrt-merged
+# Prepare OverlayFS for Mwrt 25.12.7 rootfs (persistent /data/openwrt-custom/overlay-rw in prod; RAM in test)
+mkdir -p "$ML_OV" /tmp/u60-owrt-merged
+if [ "$BOOT_MODE" = "prod" ] && [ -d "$CUSTOM_BASE" ]; then
+    OV_BASE="$CUSTOM_BASE/overlay-rw"
+    OV_UPPER="$OV_BASE/upper"
+    OV_WORK="$OV_BASE/work"
+    _cur_rf_target="$(readlink "$ROOTFS" 2>/dev/null || echo "$ROOTFS")"
+    _old_rf_target="$(cat "$STATE_DIR/overlay_base_target" 2>/dev/null || true)"
+    if [ -n "$_old_rf_target" ] && [ "$_old_rf_target" != "$_cur_rf_target" ] && [ -d "$OV_UPPER" ]; then
+        klog "Base rootfs changed ($_old_rf_target -> $_cur_rf_target): migrating /etc user configs and resetting overlay-rw"
+        _mig="/tmp/.u60-ov-mig"
+        rm -rf "$_mig"
+        mkdir -p "$_mig"
+        for _kp in etc/config etc/tailscale etc/dropbear etc/crontabs etc/shadow etc/sysupgrade.conf; do
+            if [ -e "$OV_UPPER/$_kp" ]; then
+                mkdir -p "$_mig/$(dirname "$_kp")"
+                cp -af "$OV_UPPER/$_kp" "$_mig/$_kp" 2>/dev/null || true
+            fi
+        done
+        rm -rf "$OV_UPPER" "$OV_WORK"
+        mkdir -p "$OV_UPPER" "$OV_WORK"
+        cp -af "$_mig/." "$OV_UPPER/" 2>/dev/null || true
+        rm -rf "$_mig"
+    fi
+    mkdir -p "$OV_UPPER" "$OV_WORK"
+    rm -rf "$OV_UPPER/tmp" "$OV_UPPER/run" "$OV_WORK"/* 2>/dev/null || true
+    [ -d "$OV_UPPER/var" ] && [ ! -L "$OV_UPPER/var" ] && rm -rf "$OV_UPPER/var" 2>/dev/null || true
+    echo "$_cur_rf_target" > "$STATE_DIR/overlay_base_target" 2>/dev/null || true
+    OV_KIND="Persistent"
+else
+    OV_UPPER="/tmp/u60-owrt-rw/upper"
+    OV_WORK="/tmp/u60-owrt-rw/work"
+    mkdir -p "$OV_UPPER" "$OV_WORK"
+    OV_KIND="RAM"
+fi
+
 for _kmod_src in "$ML_OV/lib/modules/$(uname -r)" "$ROOTFS/lib/modules/$(uname -r)"; do
     if [ -d "$_kmod_src" ]; then
         mkdir -p /lib/modules
@@ -726,13 +784,16 @@ for _kmod_src in "$ML_OV/lib/modules/$(uname -r)" "$ROOTFS/lib/modules/$(uname -
 done
 
 OWRT_RUN_ROOT="/tmp/u60-owrt-merged"
-if [ -n "$(ls -A "$ML_OV" 2>/dev/null || true)" ] && mount -t overlay overlay -o "lowerdir=$ML_OV:$ROOTFS,upperdir=/tmp/u60-owrt-rw/upper,workdir=/tmp/u60-owrt-rw/work" "$OWRT_RUN_ROOT" 2>/dev/null; then
-    klog "Mounted RAM OverlayFS Mwrt sandbox at $OWRT_RUN_ROOT (lower=$ML_OV:$ROOTFS)"
-elif mount -t overlay overlay -o "lowerdir=$ROOTFS,upperdir=/tmp/u60-owrt-rw/upper,workdir=/tmp/u60-owrt-rw/work" "$OWRT_RUN_ROOT" 2>/dev/null; then
+if [ -n "$(ls -A "$ML_OV" 2>/dev/null || true)" ] && mount -t overlay overlay -o "lowerdir=$ML_OV:$ROOTFS,upperdir=$OV_UPPER,workdir=$OV_WORK" "$OWRT_RUN_ROOT" 2>/dev/null; then
+    klog "Mounted $OV_KIND OverlayFS Mwrt root at $OWRT_RUN_ROOT (lower=$ML_OV:$ROOTFS upper=$OV_UPPER)"
+elif mount -t overlay overlay -o "lowerdir=$ROOTFS,upperdir=$OV_UPPER,workdir=$OV_WORK" "$OWRT_RUN_ROOT" 2>/dev/null; then
     [ -n "$(ls -A "$ML_OV" 2>/dev/null || true)" ] && cp -af "$ML_OV/." "$OWRT_RUN_ROOT/" 2>/dev/null || true
-    klog "Mounted RAM OverlayFS Mwrt sandbox at $OWRT_RUN_ROOT (lower=$ROOTFS)"
+    klog "Mounted $OV_KIND OverlayFS Mwrt root at $OWRT_RUN_ROOT (lower=$ROOTFS upper=$OV_UPPER)"
+elif mkdir -p /tmp/u60-owrt-rw/upper /tmp/u60-owrt-rw/work && mount -t overlay overlay -o "lowerdir=$ROOTFS,upperdir=/tmp/u60-owrt-rw/upper,workdir=/tmp/u60-owrt-rw/work" "$OWRT_RUN_ROOT" 2>/dev/null; then
+    [ -n "$(ls -A "$ML_OV" 2>/dev/null || true)" ] && cp -af "$ML_OV/." "$OWRT_RUN_ROOT/" 2>/dev/null || true
+    klog "WARN: Persistent overlay mount failed; fell back to RAM OverlayFS at $OWRT_RUN_ROOT"
 else
-    klog "FATAL: Failed to mount Mwrt RAM OverlayFS sandbox!"
+    klog "FATAL: Failed to mount Mwrt OverlayFS!"
     reboot -f
 fi
 
@@ -740,20 +801,24 @@ mkdir -p "$OWRT_RUN_ROOT/proc" "$OWRT_RUN_ROOT/sys" "$OWRT_RUN_ROOT/dev" "$OWRT_
     "$OWRT_RUN_ROOT/data/openwrt-custom" "$OWRT_RUN_ROOT/etc/dropbear" \
     "$OWRT_RUN_ROOT/usr/bin" "$OWRT_RUN_ROOT/usr/sbin"
 
-# Ensure A/B slot-aware u60-bootctl is available at /usr/bin/u60-bootctl & /usr/sbin/u60-bootctl inside RAM overlay
+# Ensure A/B slot-aware u60-bootctl is available at /usr/bin/u60-bootctl & /usr/sbin/u60-bootctl
 for _bctl_src in "$CUSTOM_BASE/bin/u60-bootctl" /usr/bin/u60-bootctl; do
     if [ -x "$_bctl_src" ]; then
-        cp -pf "$_bctl_src" "$OWRT_RUN_ROOT/usr/bin/u60-bootctl" 2>/dev/null || true
-        chmod 0755 "$OWRT_RUN_ROOT/usr/bin/u60-bootctl" 2>/dev/null || true
-        ln -sfn /usr/bin/u60-bootctl "$OWRT_RUN_ROOT/usr/sbin/u60-bootctl" 2>/dev/null || true
+        if ! cmp -s "$_bctl_src" "$OWRT_RUN_ROOT/usr/bin/u60-bootctl" 2>/dev/null; then
+            cp -pf "$_bctl_src" "$OWRT_RUN_ROOT/usr/bin/u60-bootctl" 2>/dev/null || true
+            chmod 0755 "$OWRT_RUN_ROOT/usr/bin/u60-bootctl" 2>/dev/null || true
+        fi
+        [ -L "$OWRT_RUN_ROOT/usr/sbin/u60-bootctl" ] || ln -sfn /usr/bin/u60-bootctl "$OWRT_RUN_ROOT/usr/sbin/u60-bootctl" 2>/dev/null || true
         break
     fi
 done
 
-# Sync Dropbear host key & mainline test SSH key into RAM overlay (0 writes to $ROOTFS!)
+# Sync Dropbear host key & mainline test SSH key into overlay
 if [ -f "$STATE_DIR/dropbear_ed25519_host_key" ]; then
-    cp -pf "$STATE_DIR/dropbear_ed25519_host_key" "$OWRT_RUN_ROOT/etc/dropbear/dropbear_ed25519_host_key" 2>/dev/null || true
-    chmod 600 "$OWRT_RUN_ROOT/etc/dropbear/dropbear_ed25519_host_key" 2>/dev/null || true
+    if ! cmp -s "$STATE_DIR/dropbear_ed25519_host_key" "$OWRT_RUN_ROOT/etc/dropbear/dropbear_ed25519_host_key" 2>/dev/null; then
+        cp -pf "$STATE_DIR/dropbear_ed25519_host_key" "$OWRT_RUN_ROOT/etc/dropbear/dropbear_ed25519_host_key" 2>/dev/null || true
+        chmod 600 "$OWRT_RUN_ROOT/etc/dropbear/dropbear_ed25519_host_key" 2>/dev/null || true
+    fi
 fi
 if [ "$BOOT_MODE" = "test" ] && [ -f /etc/u60-mainline-authorized-key ]; then
     if ! grep -qF "$(cat /etc/u60-mainline-authorized-key)" "$OWRT_RUN_ROOT/etc/dropbear/authorized_keys" 2>/dev/null; then
@@ -762,17 +827,29 @@ if [ "$BOOT_MODE" = "test" ] && [ -f /etc/u60-mainline-authorized-key ]; then
     fi
 fi
 
-if [ -f "$OWRT_RUN_ROOT/etc/config/dhcp" ]; then
+if [ -f "$OWRT_RUN_ROOT/etc/config/dhcp" ] && grep -qE "list server '127\\.0\\.0\\.1#|option noresolv '1'" "$OWRT_RUN_ROOT/etc/config/dhcp" 2>/dev/null; then
     sed -i \
         -e "/list server '127\\.0\\.0\\.1#/d" \
         -e "s/option noresolv '1'/option noresolv '0'/g" \
         "$OWRT_RUN_ROOT/etc/config/dhcp" 2>/dev/null || true
 fi
-if [ ! -f "$STATE_DIR/ipa-accel.disabled" ] && [ -f "$OWRT_RUN_ROOT/etc/config/firewall" ]; then
-    if grep -q "option flow_offloading " "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null; then
-        sed -i "s/option flow_offloading '0'/option flow_offloading '1'/g" "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null || true
+if [ -f "$OWRT_RUN_ROOT/etc/config/firewall" ]; then
+    if [ ! -f "$STATE_DIR/ipa-accel.disabled" ]; then
+        if grep -q "option flow_offloading " "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null; then
+            sed -i "s/option flow_offloading '0'/option flow_offloading '1'/g" "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null || true
+        else
+            sed -i "/config defaults/a\\\toption flow_offloading '1'" "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null || true
+        fi
+        if grep -q "option flow_offloading_hw " "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null; then
+            sed -i "s/option flow_offloading_hw '0'/option flow_offloading_hw '1'/g" "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null || true
+        else
+            sed -i "/config defaults/a\\\toption flow_offloading_hw '1'" "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null || true
+        fi
     else
-        sed -i "/config defaults/a\\\toption flow_offloading '1'" "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null || true
+        sed -i \
+            -e "s/option flow_offloading '1'/option flow_offloading '0'/g" \
+            -e "s/option flow_offloading_hw '1'/option flow_offloading_hw '0'/g" \
+            "$OWRT_RUN_ROOT/etc/config/firewall" 2>/dev/null || true
     fi
 fi
 if [ ! -f "$STATE_DIR/wifi-txpower-30dbm-ml.migrated" ]; then
@@ -785,7 +862,7 @@ if [ ! -f "$STATE_DIR/wifi-txpower-30dbm-ml.migrated" ]; then
     echo 1 > "$STATE_DIR/wifi-txpower-30dbm.migrated" 2>/dev/null || true
 fi
 
-# 7. Launch OpenWrt 25.12.6 procd inside private mount namespace
+# 7. Launch OpenWrt 25.12.7 procd inside private mount namespace
 UNSHARE_BIN="unshare"
 for _ub in "$CUSTOM_BASE/bin/unshare" "$OWRT_RUN_ROOT/usr/bin/unshare" "$ROOTFS/usr/bin/unshare" "/usr/local/lib/openssh-b31/bin/unshare"; do
     if [ -x "$_ub" ]; then
@@ -794,8 +871,8 @@ for _ub in "$CUSTOM_BASE/bin/unshare" "$OWRT_RUN_ROOT/usr/bin/unshare" "$ROOTFS/
     fi
 done
 
-echo "2|启动 Mwrt 服务" > /tmp/.u60-boot-stage
-klog "Launching Mwrt 25.12.6 procd from $OWRT_RUN_ROOT via $UNSHARE_BIN"
+echo "3|启动核心网络服务" > /tmp/.u60-boot-stage
+klog "Launching Mwrt 25.12.7 procd from $OWRT_RUN_ROOT via $UNSHARE_BIN"
 "$UNSHARE_BIN" --mount --propagation private -- /bin/sh -c '
     set -eu
     umask 022
@@ -817,17 +894,8 @@ klog "Launching Mwrt 25.12.6 procd from $OWRT_RUN_ROOT via $UNSHARE_BIN"
         mount --bind /cache "$R/cache" 2>/dev/null || :
     fi
     if [ ! -f "'"$STATE_DIR"'/ipa-accel.disabled" ]; then
-        if [ -f "$R/etc/config/firewall" ]; then
-            cp -pf "$R/etc/config/firewall" "$R/tmp/.u60-firewall-ml" 2>/dev/null || :
-            if grep -q "option flow_offloading_hw " "$R/tmp/.u60-firewall-ml" 2>/dev/null; then
-                sed -i "s/option flow_offloading_hw '\''0'\''/option flow_offloading_hw '\''1'\''/g" "$R/tmp/.u60-firewall-ml" 2>/dev/null || :
-            else
-                sed -i "/config defaults/a\\\toption flow_offloading_hw '\''1'\''" "$R/tmp/.u60-firewall-ml" 2>/dev/null || :
-            fi
-            mount --bind "$R/tmp/.u60-firewall-ml" "$R/etc/config/firewall" 2>/dev/null || :
-        fi
         if [ -f "$R/usr/share/firewall4/templates/ruleset.uc" ]; then
-            sed "s/meta l4proto { tcp, udp } flow offload @ft;/meta l4proto { tcp, udp } th dport != 53 th sport != 53 ct packets >= 4 flow offload @ft;/g" \
+            sed "s/meta l4proto { tcp, udp } flow offload @ft;/meta l4proto { tcp, udp } iifname != \"tailscale0\" oifname != \"tailscale0\" th dport != 53 th sport != 53 ct packets >= 4 flow offload @ft;/g" \
                 "$R/usr/share/firewall4/templates/ruleset.uc" > "$R/tmp/.u60-ruleset-ml.uc" 2>/dev/null || :
             if [ -s "$R/tmp/.u60-ruleset-ml.uc" ]; then
                 mount --bind "$R/tmp/.u60-ruleset-ml.uc" "$R/usr/share/firewall4/templates/ruleset.uc" 2>/dev/null || :

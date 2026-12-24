@@ -10,6 +10,7 @@
  *   u60-nas-ctl set-plmn <auto|manual> [mcc] [mnc]
  *   u60-nas-ctl plmn-scan
  *   u60-nas-ctl plmn-name <mcc> <mnc>
+ *   u60-nas-ctl nas-poll [auto|external|internal] [--with-prefs]
  */
 
 #include <ctype.h>
@@ -42,6 +43,13 @@ static const int k_default_nr_bands[] = {
 };
 
 typedef struct {
+    char rat[16];
+    char band[32];
+    uint32_t arfcn;
+    char bw[32];
+} PollCarrier;
+
+typedef struct {
     GMainLoop *loop;
     QrtrBus *bus;
     QrtrNode *node;
@@ -50,9 +58,37 @@ typedef struct {
     int argc;
     char **argv;
     int exit_code;
+    uint8_t nas_sub;
+    bool bind_explicit;
     bool scan_retried;
     unsigned expected_mode_mask;
     gint64 mode_read_deadline;
+    bool poll_with_prefs;
+    bool poll_registered;
+    bool poll_reg_denied;
+    bool poll_roaming;
+    bool poll_has_5g;
+    bool poll_has_lte;
+    char poll_mcc[8];
+    char poll_mnc[8];
+    char poll_reg_plmn[16];
+    char poll_tac[24];
+    char poll_cell_id[32];
+    uint32_t poll_nr_arfcn;
+    uint32_t poll_lte_arfcn;
+    int poll_nr_pci;
+    int poll_lte_pci;
+    bool has_nr_rsrp, has_nr_rsrq, has_nr_sinr, has_nr_rssi;
+    double nr_rsrp, nr_rsrq, nr_sinr, nr_rssi;
+    bool has_lte_rsrp, has_lte_rsrq, has_lte_sinr, has_lte_rssi;
+    double lte_rsrp, lte_rsrq, lte_sinr, lte_rssi;
+    PollCarrier poll_carriers[16];
+    int poll_carrier_cnt;
+    char poll_mode_pref[16];
+    char poll_net_sel[16];
+    char poll_lte_bands[512];
+    char poll_nr_sa_bands[512];
+    char poll_nr_nsa_bands[512];
 } NasCtx;
 
 static void set_bit512(guint64 m[8], int band) {
@@ -268,7 +304,8 @@ static int qrtr_find_svc_port(int sock, uint32_t svc_id, uint32_t *out_node, uin
         if (n < (ssize_t)sizeof(rsp)) continue;
         if (rsp.cmd == QRTR_TYPE_NEW_SERVER) {
             if (rsp.server.service == 0 && rsp.server.node == 0 && rsp.server.port == 0) break;
-            if (svc_id == QMI_SERVICE_UIM && (rsp.server.node != 3 || (rsp.server.instance >> 8) != 0)) continue;
+            if ((svc_id == QMI_SERVICE_UIM || svc_id == 42 /* QMI_SERVICE_DSD */) &&
+                (rsp.server.node != 3 || (rsp.server.instance >> 8) != 0)) continue;
             if (rsp.server.service == svc_id) {
                 *out_node = rsp.server.node;
                 *out_port = rsp.server.port;
@@ -350,6 +387,108 @@ static uint16_t qmi_resp_error(const uint8_t *rbuf, ssize_t n) {
     return 0xFFFD;
 }
 
+/* Detect active SIM subscription in <1.5ms via QRTR UIM 0x002F + DSD 0x004F:
+ *   0 = PRIMARY (External Slot 1, GW session 0)
+ *   1 = SECONDARY (Internal Slot 2, GW session 2) */
+static uint8_t detect_active_nas_sub(const char *slot_override) {
+    const char *ov = (slot_override && *slot_override) ? slot_override : getenv("U60_NAS_SUB");
+    if (ov && *ov && strcmp(ov, "auto") != 0) {
+        if (!strcmp(ov, "internal") || !strcmp(ov, "secondary") || !strcmp(ov, "1") || !strcmp(ov, "2"))
+            return 1;
+        if (!strcmp(ov, "external") || !strcmp(ov, "primary") || !strcmp(ov, "0"))
+            return 0;
+    }
+
+    int sock = socket(AF_QIPCRTR, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    if (sock < 0) return 0;
+
+    uint32_t uim_node = 0, uim_port = 0;
+    uint8_t rbuf[1024];
+    uint16_t gw0 = 0xFFFF, gw1 = 0xFFFF;
+    bool got_uim = false;
+    if (qrtr_find_svc_port(sock, QMI_SERVICE_UIM, &uim_node, &uim_port) == 0) {
+        ssize_t n = qrtr_qmi_sync_to(sock, uim_node, uim_port, 1, 0x002F, NULL, 0, rbuf, sizeof(rbuf), 800);
+        if (qmi_resp_error(rbuf, n) == 0) {
+            uint16_t rlen = (uint16_t)rbuf[5] | ((uint16_t)rbuf[6] << 8);
+            size_t end = 7 + (size_t)rlen;
+            if (end > (size_t)n) end = (size_t)n;
+            for (size_t pos = 7; pos + 3 <= end;) {
+                uint8_t t = rbuf[pos];
+                uint16_t l = (uint16_t)rbuf[pos + 1] | ((uint16_t)rbuf[pos + 2] << 8);
+                const uint8_t *v = rbuf + pos + 3;
+                if (pos + 3 + l > end) break;
+                if (t == 0x10 && l >= 9) {
+                    gw0 = (uint16_t)v[0] | ((uint16_t)v[1] << 8);
+                    gw1 = (uint16_t)v[4] | ((uint16_t)v[5] << 8);
+                    got_uim = true;
+                    break;
+                }
+                pos += 3 + l;
+            }
+        }
+    }
+    close(sock);
+    if (!got_uim) return 0;
+    if (gw0 == 0xFFFF && gw1 != 0xFFFF) return 1;
+    if (gw0 != 0xFFFF && gw1 == 0xFFFF) return 0;
+    if (gw0 != 0xFFFF && gw1 != 0xFFFF) {
+        static const char *const env_paths[] = { "/tmp/run/u60-5g.env", "/tmp/u60-5g.state" };
+        for (size_t i = 0; i < 2; ++i) {
+            FILE *fp = fopen(env_paths[i], "r");
+            if (!fp) continue;
+            bool ready = false;
+            int wds = 0;
+            char line[256];
+            while (fgets(line, sizeof(line), fp)) {
+                if (!strncmp(line, "READY=1", 7) &&
+                    (line[7] == '\0' || line[7] == '\n' || line[7] == '\r'))
+                    ready = true;
+                else if (!strncmp(line, "WDS_SUBSCRIPTION=", 17))
+                    wds = atoi(line + 17);
+            }
+            fclose(fp);
+            if (ready && wds == 2) return 1;
+            if (ready && wds == 1) return 0;
+        }
+        int dsock = socket(AF_QIPCRTR, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+        if (dsock >= 0) {
+            uint32_t dnode = 0, dport = 0;
+            uint8_t sub = 0;
+            if (qrtr_find_svc_port(dsock, 42 /* QMI_SERVICE_DSD */, &dnode, &dport) == 0) {
+                ssize_t dn = qrtr_qmi_sync_to(dsock, dnode, dport, 1, 0x004F, NULL, 0, rbuf, sizeof(rbuf), 800);
+                if (qmi_resp_error(rbuf, dn) == 0) {
+                    uint16_t rlen = (uint16_t)rbuf[5] | ((uint16_t)rbuf[6] << 8);
+                    size_t end = 7 + (size_t)rlen;
+                    if (end > (size_t)dn) end = (size_t)dn;
+                    for (size_t pos = 7; pos + 3 <= end;) {
+                        uint8_t t = rbuf[pos];
+                        uint16_t l = (uint16_t)rbuf[pos + 1] | ((uint16_t)rbuf[pos + 2] << 8);
+                        const uint8_t *v = rbuf + pos + 3;
+                        if (pos + 3 + l > end) break;
+                        if (t == 0x10 && l == 4) {
+                            uint32_t dds = (uint32_t)v[0] | ((uint32_t)v[1] << 8) |
+                                           ((uint32_t)v[2] << 16) | ((uint32_t)v[3] << 24);
+                            if (dds == 2) sub = 1;
+                            break;
+                        }
+                        pos += 3 + l;
+                    }
+                }
+            }
+            close(dsock);
+            return sub;
+        }
+    }
+    return 0;
+}
+
+static void qrtr_bind_sub(int sock, uint32_t node, uint32_t port, uint16_t *txn_io,
+                          uint16_t bind_msg_id, uint8_t sub_val) {
+    uint8_t rbuf[128];
+    uint8_t tlvs[4] = { 0x01, 0x01, 0x00, sub_val };
+    (void)qrtr_qmi_sync_to(sock, node, port, (*txn_io)++, bind_msg_id, tlvs, sizeof(tlvs), rbuf, sizeof(rbuf), 800);
+}
+
 /* Read the three telemetry EFs on the selected GW session. qmicli's
  * read-transparent action always selects primary on older OpenWrt builds. */
 static int read_uim_ef(const char *session, const char *name) {
@@ -405,6 +544,9 @@ static int run_wms_command(int argc, char **argv) {
     const char *cmd = argv[1];
     uint8_t rbuf[4096];
     uint16_t txn = 1;
+    uint8_t wms_sub = detect_active_nas_sub(NULL);
+    if (wms_sub == 1)
+        qrtr_bind_sub(sock, node, port, &txn, 0x004E /* QMI_WMS_BIND_SUBSCRIPTION */, wms_sub);
 
     if (strcmp(cmd, "sms-init") == 0) {
         /* Arm incoming 3GPP SMS routes:
@@ -667,9 +809,13 @@ static int run_raw_operator_name(const char *mcc_s, const char *mnc_s) {
     const char *src_str = "unknown";
 
     uint8_t rbuf[4096];
+    uint16_t txn = 1;
+    uint8_t nas_sub = detect_active_nas_sub(NULL);
+    if (nas_sub == 1)
+        qrtr_bind_sub(sock, node, port, &txn, 0x0045 /* QMI_NAS_BIND_SUBSCRIPTION */, nas_sub);
 
     /* 1. QMI_NAS_GET_OPERATOR_NAME_DATA (0x0039): Live OTA 5GMM/EMM NITZ (UE-Logo) + PNN + SPN */
-    ssize_t n39 = qrtr_qmi_sync(sock, node, port, 1, 0x0039, NULL, 0, rbuf, sizeof(rbuf));
+    ssize_t n39 = qrtr_qmi_sync(sock, node, port, txn++, 0x0039, NULL, 0, rbuf, sizeof(rbuf));
     if (n39 >= 7) {
         uint16_t rlen = (uint16_t)rbuf[5] | ((uint16_t)rbuf[6] << 8);
         size_t end = 7 + (size_t)rlen;
@@ -742,7 +888,7 @@ static int run_raw_operator_name(const char *mcc_s, const char *mnc_s) {
             0x12, 0x01, 0x00, 0x01, /* always_send_plmn_name = TRUE */
             0x13, 0x01, 0x00, 0x01  /* send_all_information = TRUE */
         };
-        ssize_t n44 = qrtr_qmi_sync(sock, node, port, 2, 0x0044, tlv44, sizeof(tlv44), rbuf, sizeof(rbuf));
+        ssize_t n44 = qrtr_qmi_sync(sock, node, port, txn++, 0x0044, tlv44, sizeof(tlv44), rbuf, sizeof(rbuf));
         if (n44 >= 7) {
             uint16_t rlen = (uint16_t)rbuf[5] | ((uint16_t)rbuf[6] << 8);
             size_t end = 7 + (size_t)rlen;
@@ -1181,6 +1327,8 @@ static void on_scan_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
     if (qsock >= 0 && qrtr_find_nas_port(qsock, &qnode, &qport) < 0) {
         close(qsock);
         qsock = -1;
+    } else if (qsock >= 0 && ctx->nas_sub == 1) {
+        qrtr_bind_sub(qsock, qnode, qport, &txn, 0x0045 /* QMI_NAS_BIND_SUBSCRIPTION */, ctx->nas_sub);
     }
 
     bool lte_only_mode = (ctx->argc >= 3 && strcmp(ctx->argv[2], "lte") == 0);
@@ -1232,8 +1380,353 @@ static bool set_selection(QmiMessageNasSetSystemSelectionPreferenceInput *in,
                in, mnc_len == 3, NULL);
 }
 
+static void format_band_masks_csv(const guint64 *m, int nwords, char *out, size_t cap) {
+    size_t pos = 0;
+    out[0] = '\0';
+    for (int w = 0; w < nwords; w++) {
+        guint64 v = m[w];
+        if (!v) continue;
+        for (int b = 0; b < 64; b++) {
+            if ((v >> b) & 1ULL) {
+                int band = w * 64 + b + 1;
+                int n = snprintf(out + pos, cap - pos, "%s%d", (pos > 0) ? ", " : "", band);
+                if (n <= 0 || (size_t)n >= cap - pos) return;
+                pos += (size_t)n;
+            }
+        }
+    }
+}
+
+static void print_poll_json_and_finish(NasCtx *ctx) {
+    printf("{\"ok\":true,\"sub\":%u,\"registered\":%s,\"reg_denied\":%s,\"roaming\":%s,"
+           "\"has_5g\":%s,\"has_lte\":%s,\"mcc\":",
+           (unsigned)ctx->nas_sub,
+           ctx->poll_registered ? "true" : "false",
+           ctx->poll_reg_denied ? "true" : "false",
+           ctx->poll_roaming ? "true" : "false",
+           ctx->poll_has_5g ? "true" : "false",
+           ctx->poll_has_lte ? "true" : "false");
+    json_print_escaped(ctx->poll_mcc);
+    printf(",\"mnc\":");
+    json_print_escaped(ctx->poll_mnc);
+    printf(",\"registered_plmn\":");
+    json_print_escaped(ctx->poll_reg_plmn);
+    printf(",\"tac\":");
+    json_print_escaped(ctx->poll_tac);
+    printf(",\"cell_id\":");
+    json_print_escaped(ctx->poll_cell_id);
+    printf(",\"nr_arfcn\":%u,\"lte_arfcn\":%u,\"nr_pci\":%d,\"lte_pci\":%d",
+           ctx->poll_nr_arfcn, ctx->poll_lte_arfcn, ctx->poll_nr_pci, ctx->poll_lte_pci);
+    if (ctx->has_nr_rsrp) printf(",\"nr_rsrp\":%.1f", ctx->nr_rsrp); else printf(",\"nr_rsrp\":null");
+    if (ctx->has_nr_rsrq) printf(",\"nr_rsrq\":%.1f", ctx->nr_rsrq); else printf(",\"nr_rsrq\":null");
+    if (ctx->has_nr_sinr) printf(",\"nr_sinr\":%.1f", ctx->nr_sinr); else printf(",\"nr_sinr\":null");
+    if (ctx->has_nr_rssi) printf(",\"nr_rssi\":%.1f", ctx->nr_rssi); else printf(",\"nr_rssi\":null");
+    if (ctx->has_lte_rsrp) printf(",\"lte_rsrp\":%.1f", ctx->lte_rsrp); else printf(",\"lte_rsrp\":null");
+    if (ctx->has_lte_rsrq) printf(",\"lte_rsrq\":%.1f", ctx->lte_rsrq); else printf(",\"lte_rsrq\":null");
+    if (ctx->has_lte_sinr) printf(",\"lte_sinr\":%.1f", ctx->lte_sinr); else printf(",\"lte_sinr\":null");
+    if (ctx->has_lte_rssi) printf(",\"lte_rssi\":%.1f", ctx->lte_rssi); else printf(",\"lte_rssi\":null");
+    printf(",\"carriers\":[");
+    for (int i = 0; i < ctx->poll_carrier_cnt; i++) {
+        if (i > 0) putchar(',');
+        printf("{\"rat\":");
+        json_print_escaped(ctx->poll_carriers[i].rat);
+        printf(",\"band\":");
+        json_print_escaped(ctx->poll_carriers[i].band);
+        printf(",\"arfcn\":%u,\"bw\":", ctx->poll_carriers[i].arfcn);
+        json_print_escaped(ctx->poll_carriers[i].bw);
+        putchar('}');
+    }
+    putchar(']');
+    if (ctx->poll_with_prefs) {
+        printf(",\"mode_pref\":");
+        json_print_escaped(ctx->poll_mode_pref);
+        printf(",\"net_sel_mode\":");
+        json_print_escaped(ctx->poll_net_sel);
+        printf(",\"lte_bands\":");
+        json_print_escaped(ctx->poll_lte_bands);
+        printf(",\"nr_sa_bands\":");
+        json_print_escaped(ctx->poll_nr_sa_bands);
+        printf(",\"nr_nsa_bands\":");
+        json_print_escaped(ctx->poll_nr_nsa_bands);
+    }
+    printf("}\n");
+    finish(ctx, 0);
+}
+
+static void on_poll_prefs_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
+    NasCtx *ctx = user_data;
+    QmiMessageNasGetSystemSelectionPreferenceOutput *out =
+        qmi_client_nas_get_system_selection_preference_finish(QMI_CLIENT_NAS(src), res, NULL);
+    if (out && qmi_message_nas_get_system_selection_preference_output_get_result(out, NULL)) {
+        QmiNasRatModePreference mask = 0;
+        if (qmi_message_nas_get_system_selection_preference_output_get_mode_preference(out, &mask, NULL)) {
+            bool nr = (mask & QMI_NAS_RAT_MODE_PREFERENCE_5GNR) != 0;
+            bool lte = (mask & QMI_NAS_RAT_MODE_PREFERENCE_LTE) != 0;
+            bool umts = (mask & QMI_NAS_RAT_MODE_PREFERENCE_UMTS) != 0;
+            snprintf(ctx->poll_mode_pref, sizeof(ctx->poll_mode_pref), "%s",
+                     (nr && !lte) ? "5g_sa" : ((nr && !umts) ? "5g_4g" : ((lte && !nr) ? "4g_only" : "auto")));
+        }
+        QmiNasNetworkSelectionPreference sel = 0;
+        if (qmi_message_nas_get_system_selection_preference_output_get_network_selection_preference(out, &sel, NULL)) {
+            snprintf(ctx->poll_net_sel, sizeof(ctx->poll_net_sel), "%s",
+                     (sel == QMI_NAS_NETWORK_SELECTION_PREFERENCE_MANUAL) ? "manual" : "auto");
+        }
+        guint64 lte_m[4] = {0};
+        if (qmi_message_nas_get_system_selection_preference_output_get_extended_lte_band_preference(
+                out, &lte_m[0], &lte_m[1], &lte_m[2], &lte_m[3], NULL)) {
+            format_band_masks_csv(lte_m, 4, ctx->poll_lte_bands, sizeof(ctx->poll_lte_bands));
+        }
+        guint64 sa_m[8] = {0};
+        if (qmi_message_nas_get_system_selection_preference_output_get_nr5g_sa_band_preference(
+                out, &sa_m[0], &sa_m[1], &sa_m[2], &sa_m[3], &sa_m[4], &sa_m[5], &sa_m[6], &sa_m[7], NULL)) {
+            format_band_masks_csv(sa_m, 8, ctx->poll_nr_sa_bands, sizeof(ctx->poll_nr_sa_bands));
+        }
+        guint64 nsa_m[8] = {0};
+        if (qmi_message_nas_get_system_selection_preference_output_get_nr5g_nsa_band_preference(
+                out, &nsa_m[0], &nsa_m[1], &nsa_m[2], &nsa_m[3], &nsa_m[4], &nsa_m[5], &nsa_m[6], &nsa_m[7], NULL)) {
+            format_band_masks_csv(nsa_m, 8, ctx->poll_nr_nsa_bands, sizeof(ctx->poll_nr_nsa_bands));
+        }
+    }
+    if (out) qmi_message_nas_get_system_selection_preference_output_unref(out);
+    print_poll_json_and_finish(ctx);
+}
+
+static void on_poll_rf_band_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
+    NasCtx *ctx = user_data;
+    QmiMessageNasGetRfBandInformationOutput *out =
+        qmi_client_nas_get_rf_band_information_finish(QMI_CLIENT_NAS(src), res, NULL);
+    if (out && qmi_message_nas_get_rf_band_information_output_get_result(out, NULL)) {
+        GArray *ext = NULL, *bws = NULL;
+        qmi_message_nas_get_rf_band_information_output_get_extended_list(out, &ext, NULL);
+        qmi_message_nas_get_rf_band_information_output_get_bandwidth_list(out, &bws, NULL);
+        if (ext) {
+            for (guint i = 0; i < ext->len && ctx->poll_carrier_cnt < 16; i++) {
+                QmiMessageNasGetRfBandInformationOutputExtendedListElement *el =
+                    &g_array_index(ext, QmiMessageNasGetRfBandInformationOutputExtendedListElement, i);
+                PollCarrier *pc = &ctx->poll_carriers[ctx->poll_carrier_cnt++];
+                const char *rs = qmi_nas_radio_interface_get_string(el->radio_interface);
+                const char *bs = qmi_nas_active_band_get_string(el->active_band_class);
+                snprintf(pc->rat, sizeof(pc->rat), "%s", rs ? rs : "");
+                snprintf(pc->band, sizeof(pc->band), "%s", bs ? bs : "");
+                pc->arfcn = el->active_channel;
+                pc->bw[0] = '\0';
+                if (bws && i < bws->len) {
+                    QmiMessageNasGetRfBandInformationOutputBandwidthListElement *be =
+                        &g_array_index(bws, QmiMessageNasGetRfBandInformationOutputBandwidthListElement, i);
+                    const char *bws_s = qmi_nas_dl_bandwidth_get_string(be->bandwidth);
+                    if (bws_s) snprintf(pc->bw, sizeof(pc->bw), "%s", bws_s);
+                }
+            }
+        }
+    }
+    if (out) qmi_message_nas_get_rf_band_information_output_unref(out);
+    if (ctx->poll_with_prefs) {
+        qmi_client_nas_get_system_selection_preference(ctx->nas, NULL, 3, NULL, on_poll_prefs_ready, ctx);
+        return;
+    }
+    print_poll_json_and_finish(ctx);
+}
+
+static void on_poll_loc_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
+    NasCtx *ctx = user_data;
+    QmiMessageNasGetCellLocationInfoOutput *out =
+        qmi_client_nas_get_cell_location_info_finish(QMI_CLIENT_NAS(src), res, NULL);
+    if (out && qmi_message_nas_get_cell_location_info_output_get_result(out, NULL)) {
+        guint32 nr_arfcn = 0;
+        if (qmi_message_nas_get_cell_location_info_output_get_nr5g_arfcn(out, &nr_arfcn, NULL) && nr_arfcn > 0)
+            ctx->poll_nr_arfcn = nr_arfcn;
+
+        GArray *nr_tac = NULL;
+        guint64 nr_gcid = G_MAXUINT64;
+        guint16 nr_pci = 0xFFFF;
+        gint16 nr_rq10 = -32768, nr_rp10 = -32768, nr_sn10 = -32768;
+        if (qmi_message_nas_get_cell_location_info_output_get_nr5g_cell_information(
+                out, NULL, &nr_tac, &nr_gcid, &nr_pci, &nr_rq10, &nr_rp10, &nr_sn10, NULL)) {
+            if (nr_pci <= 1007) ctx->poll_nr_pci = (int)nr_pci;
+            if (nr_gcid != 0 && nr_gcid != G_MAXUINT64)
+                snprintf(ctx->poll_cell_id, sizeof(ctx->poll_cell_id), "%" G_GUINT64_FORMAT, nr_gcid);
+            if (nr_tac && nr_tac->len >= 3) {
+                guint32 tv = ((guint32)g_array_index(nr_tac, guint8, 0) << 16) |
+                             ((guint32)g_array_index(nr_tac, guint8, 1) << 8) |
+                             (guint32)g_array_index(nr_tac, guint8, 2);
+                if (tv > 0 && tv != 0xFFFFFFU)
+                    snprintf(ctx->poll_tac, sizeof(ctx->poll_tac), "%u", tv);
+            }
+            if (nr_rp10 > -1400 && nr_rp10 <= -400) { ctx->nr_rsrp = nr_rp10 / 10.0; ctx->has_nr_rsrp = true; }
+            if (nr_rq10 > -430 && nr_rq10 <= -30)   { ctx->nr_rsrq = nr_rq10 / 10.0; ctx->has_nr_rsrq = true; }
+            if (nr_sn10 > -230 && nr_sn10 <= 450)   { ctx->nr_sinr = nr_sn10 / 10.0; ctx->has_nr_sinr = true; }
+        }
+
+        guint16 lte_tac = 0, lte_earfcn = 0, lte_srv_pci = 0xFFFF;
+        guint32 lte_gcid = 0;
+        GArray *lte_cells = NULL;
+        if (qmi_message_nas_get_cell_location_info_output_get_intrafrequency_lte_info_v2(
+                out, NULL, NULL, &lte_tac, &lte_gcid, &lte_earfcn, &lte_srv_pci,
+                NULL, NULL, NULL, NULL, &lte_cells, NULL)) {
+            if (lte_earfcn > 0) ctx->poll_lte_arfcn = lte_earfcn;
+            if (lte_srv_pci <= 503) ctx->poll_lte_pci = (int)lte_srv_pci;
+            if (!ctx->poll_cell_id[0] && lte_gcid > 0 && lte_gcid != 0xFFFFFFFFU)
+                snprintf(ctx->poll_cell_id, sizeof(ctx->poll_cell_id), "%u", lte_gcid);
+            if (!ctx->poll_tac[0] && lte_tac > 0 && lte_tac != 0xFFFFU)
+                snprintf(ctx->poll_tac, sizeof(ctx->poll_tac), "%u", (unsigned)lte_tac);
+            if (lte_cells && lte_cells->len > 0) {
+                QmiMessageNasGetCellLocationInfoOutputIntrafrequencyLteInfoV2CellElement *best = NULL;
+                for (guint i = 0; i < lte_cells->len; i++) {
+                    QmiMessageNasGetCellLocationInfoOutputIntrafrequencyLteInfoV2CellElement *ce =
+                        &g_array_index(lte_cells, QmiMessageNasGetCellLocationInfoOutputIntrafrequencyLteInfoV2CellElement, i);
+                    if (ce->physical_cell_id == lte_srv_pci) { best = ce; break; }
+                }
+                if (!best)
+                    best = &g_array_index(lte_cells, QmiMessageNasGetCellLocationInfoOutputIntrafrequencyLteInfoV2CellElement, 0);
+                if (best->physical_cell_id <= 503 && ctx->poll_lte_pci < 0)
+                    ctx->poll_lte_pci = (int)best->physical_cell_id;
+                if (best->rsrp > -1400 && best->rsrp <= -400) { ctx->lte_rsrp = best->rsrp / 10.0; ctx->has_lte_rsrp = true; }
+                if (best->rsrq > -430 && best->rsrq <= -30)   { ctx->lte_rsrq = best->rsrq / 10.0; ctx->has_lte_rsrq = true; }
+                if (best->rssi > -1200 && best->rssi <= -200) { ctx->lte_rssi = best->rssi / 10.0; ctx->has_lte_rssi = true; }
+            }
+        }
+    }
+    if (out) qmi_message_nas_get_cell_location_info_output_unref(out);
+    qmi_client_nas_get_rf_band_information(ctx->nas, NULL, 3, NULL, on_poll_rf_band_ready, ctx);
+}
+
+static void on_poll_sig_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
+    NasCtx *ctx = user_data;
+    QmiMessageNasGetSignalInfoOutput *out =
+        qmi_client_nas_get_signal_info_finish(QMI_CLIENT_NAS(src), res, NULL);
+    if (out && qmi_message_nas_get_signal_info_output_get_result(out, NULL)) {
+        gint16 nr_rp = -32768, nr_sn = -32768, nr_rq = -32768;
+        if (qmi_message_nas_get_signal_info_output_get_5g_signal_strength(out, &nr_rp, &nr_sn, NULL)) {
+            if (nr_rp > -140 && nr_rp <= -40) { ctx->nr_rsrp = (double)nr_rp; ctx->has_nr_rsrp = true; }
+            if (nr_sn > -32768 && nr_sn >= -230 && nr_sn <= 450) { ctx->nr_sinr = nr_sn * 0.1; ctx->has_nr_sinr = true; }
+        }
+        if (qmi_message_nas_get_signal_info_output_get_5g_signal_strength_extended(out, &nr_rq, NULL)) {
+            if (nr_rq > -43 && nr_rq <= -3) { ctx->nr_rsrq = (double)nr_rq; ctx->has_nr_rsrq = true; }
+        }
+        gint8 l_ri = -128, l_rq = -128;
+        gint16 l_rp = -32768, l_sn = -32768;
+        if (qmi_message_nas_get_signal_info_output_get_lte_signal_strength(out, &l_ri, &l_rq, &l_rp, &l_sn, NULL)) {
+            if (l_rp > -140 && l_rp <= -40) { ctx->lte_rsrp = (double)l_rp; ctx->has_lte_rsrp = true; }
+            if (l_rq > -43 && l_rq <= -3)   { ctx->lte_rsrq = (double)l_rq; ctx->has_lte_rsrq = true; }
+            if (l_ri > -120 && l_ri <= -20) { ctx->lte_rssi = (double)l_ri; ctx->has_lte_rssi = true; }
+            if (l_sn > -32768 && l_sn >= -250 && l_sn <= 450) { ctx->lte_sinr = l_sn * 0.1; ctx->has_lte_sinr = true; }
+        }
+    }
+    if (out) qmi_message_nas_get_signal_info_output_unref(out);
+    qmi_client_nas_get_cell_location_info(ctx->nas, NULL, 3, NULL, on_poll_loc_ready, ctx);
+}
+
+static bool clean_sys_plmn_part(const gchar *raw, char *dst, size_t cap) {
+    dst[0] = '\0';
+    if (!raw) return false;
+    size_t n = 0;
+    for (const unsigned char *p = (const unsigned char *)raw; *p && n + 1 < cap; p++) {
+        if (*p >= '0' && *p <= '9') dst[n++] = (char)*p;
+    }
+    dst[n] = '\0';
+    return n >= 2;
+}
+
+static void on_poll_sys_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
+    NasCtx *ctx = user_data;
+    ctx->poll_nr_pci = -1;
+    ctx->poll_lte_pci = -1;
+    QmiMessageNasGetSystemInfoOutput *out =
+        qmi_client_nas_get_system_info_finish(QMI_CLIENT_NAS(src), res, NULL);
+    if (out && qmi_message_nas_get_system_info_output_get_result(out, NULL)) {
+        QmiNasServiceStatus nr_ss = QMI_NAS_SERVICE_STATUS_NONE, nr_tss = QMI_NAS_SERVICE_STATUS_NONE;
+        QmiNasServiceStatus lte_ss = QMI_NAS_SERVICE_STATUS_NONE, lte_tss = QMI_NAS_SERVICE_STATUS_NONE;
+        QmiNasServiceStatus w_ss = QMI_NAS_SERVICE_STATUS_NONE, w_tss = QMI_NAS_SERVICE_STATUS_NONE;
+        qmi_message_nas_get_system_info_output_get_nr5g_service_status_info(out, &nr_ss, &nr_tss, NULL, NULL);
+        qmi_message_nas_get_system_info_output_get_lte_service_status(out, &lte_ss, &lte_tss, NULL, NULL);
+        qmi_message_nas_get_system_info_output_get_wcdma_service_status(out, &w_ss, &w_tss, NULL, NULL);
+
+        bool nr_ok = (nr_ss == QMI_NAS_SERVICE_STATUS_AVAILABLE || nr_tss == QMI_NAS_SERVICE_STATUS_AVAILABLE);
+        bool lte_ok = (lte_ss == QMI_NAS_SERVICE_STATUS_AVAILABLE || lte_tss == QMI_NAS_SERVICE_STATUS_AVAILABLE);
+        bool w_ok = (w_ss == QMI_NAS_SERVICE_STATUS_AVAILABLE || w_tss == QMI_NAS_SERVICE_STATUS_AVAILABLE);
+        ctx->poll_has_5g = nr_ok;
+        ctx->poll_has_lte = lte_ok;
+        ctx->poll_registered = (nr_ok || lte_ok || w_ok);
+
+        gboolean ro_v = FALSE, cid_v = FALSE, rej_v = FALSE, nid_v = FALSE, tac_v = FALSE;
+        QmiNasRoamingStatus ro = QMI_NAS_ROAMING_STATUS_OFF;
+        guint32 cid = 0;
+        guint8 nr_rej = 0;
+        QmiNasRejectCause lte_rej = 0;
+        const gchar *mcc_s = NULL, *mnc_s = NULL;
+        guint16 tac16 = 0;
+
+        if (nr_ok && qmi_message_nas_get_system_info_output_get_nr5g_system_info(
+                out, NULL, NULL, NULL, NULL, &ro_v, &ro, NULL, NULL, NULL, NULL,
+                &cid_v, &cid, &rej_v, NULL, &nr_rej, &nid_v, &mcc_s, &mnc_s, &tac_v, &tac16, NULL)) {
+            if (ro_v && ro == QMI_NAS_ROAMING_STATUS_ON) ctx->poll_roaming = true;
+            if (nid_v) {
+                clean_sys_plmn_part(mcc_s, ctx->poll_mcc, sizeof(ctx->poll_mcc));
+                clean_sys_plmn_part(mnc_s, ctx->poll_mnc, sizeof(ctx->poll_mnc));
+            }
+            if (cid_v && cid > 0 && cid != 0xFFFFFFFFU)
+                snprintf(ctx->poll_cell_id, sizeof(ctx->poll_cell_id), "%u", cid);
+            GArray *nr_tac_arr = NULL;
+            if (qmi_message_nas_get_system_info_output_get_nr5g_tracking_area_code(out, &nr_tac_arr, NULL) &&
+                nr_tac_arr && nr_tac_arr->len >= 3) {
+                guint32 tv = ((guint32)g_array_index(nr_tac_arr, guint8, 0) << 16) |
+                             ((guint32)g_array_index(nr_tac_arr, guint8, 1) << 8) |
+                             (guint32)g_array_index(nr_tac_arr, guint8, 2);
+                if (tv > 0 && tv != 0xFFFFFFU)
+                    snprintf(ctx->poll_tac, sizeof(ctx->poll_tac), "%u", tv);
+            } else if (tac_v && tac16 > 0 && tac16 != 0xFFFFU) {
+                snprintf(ctx->poll_tac, sizeof(ctx->poll_tac), "%u", (unsigned)tac16);
+            }
+        }
+        if ((lte_ok || !ctx->poll_mcc[0]) && qmi_message_nas_get_system_info_output_get_lte_system_info_v2(
+                out, NULL, NULL, NULL, NULL, &ro_v, &ro, NULL, NULL, NULL, NULL,
+                &cid_v, &cid, &rej_v, NULL, &lte_rej, &nid_v, &mcc_s, &mnc_s, &tac_v, &tac16, NULL)) {
+            if (lte_ok) {
+                if (ro_v && ro == QMI_NAS_ROAMING_STATUS_ON) ctx->poll_roaming = true;
+                if (!ctx->poll_mcc[0] && nid_v) {
+                    clean_sys_plmn_part(mcc_s, ctx->poll_mcc, sizeof(ctx->poll_mcc));
+                    clean_sys_plmn_part(mnc_s, ctx->poll_mnc, sizeof(ctx->poll_mnc));
+                }
+                if (!ctx->poll_cell_id[0] && cid_v && cid > 0 && cid != 0xFFFFFFFFU)
+                    snprintf(ctx->poll_cell_id, sizeof(ctx->poll_cell_id), "%u", cid);
+                if (!ctx->poll_tac[0] && tac_v && tac16 > 0 && tac16 != 0xFFFFU)
+                    snprintf(ctx->poll_tac, sizeof(ctx->poll_tac), "%u", (unsigned)tac16);
+            } else if (!ctx->poll_registered && rej_v && lte_rej != 0) {
+                ctx->poll_reg_denied = true;
+            }
+        }
+        if (!ctx->poll_registered && !ctx->poll_reg_denied) {
+            if (qmi_message_nas_get_system_info_output_get_nr5g_system_info(
+                    out, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                    NULL, NULL, &rej_v, NULL, &nr_rej, NULL, NULL, NULL, NULL, NULL, NULL) &&
+                rej_v && nr_rej != 0) {
+                ctx->poll_reg_denied = true;
+            }
+        }
+        if (w_ok && !ctx->poll_mcc[0] && qmi_message_nas_get_system_info_output_get_wcdma_system_info_v2(
+                out, NULL, NULL, NULL, NULL, &ro_v, &ro, NULL, NULL, NULL, NULL,
+                &cid_v, &cid, NULL, NULL, NULL, &nid_v, &mcc_s, &mnc_s,
+                NULL, NULL, NULL, NULL, NULL, NULL, NULL)) {
+            if (ro_v && ro == QMI_NAS_ROAMING_STATUS_ON) ctx->poll_roaming = true;
+            if (nid_v) {
+                clean_sys_plmn_part(mcc_s, ctx->poll_mcc, sizeof(ctx->poll_mcc));
+                clean_sys_plmn_part(mnc_s, ctx->poll_mnc, sizeof(ctx->poll_mnc));
+            }
+        }
+        if (ctx->poll_mcc[0] && ctx->poll_mnc[0])
+            snprintf(ctx->poll_reg_plmn, sizeof(ctx->poll_reg_plmn), "%s%s", ctx->poll_mcc, ctx->poll_mnc);
+    }
+    if (out) qmi_message_nas_get_system_info_output_unref(out);
+    qmi_client_nas_get_signal_info(ctx->nas, NULL, 3, NULL, on_poll_sig_ready, ctx);
+}
+
 static void run_nas_command(NasCtx *ctx) {
     const char *cmd = ctx->argv[1];
+
+    if (!strcmp(cmd, "nas-poll")) {
+        qmi_client_nas_get_system_info(ctx->nas, NULL, 3, NULL, on_poll_sys_ready, ctx);
+        return;
+    }
 
     if (!strcmp(cmd, "get-mode-mask")) {
         qmi_client_nas_get_system_selection_preference(ctx->nas, NULL, 6, NULL, on_get_mode_ready, ctx);
@@ -1345,6 +1838,13 @@ static void run_nas_command(NasCtx *ctx) {
     qmi_message_nas_set_system_selection_preference_input_unref(in);
 }
 
+static void on_nas_bind_ready(GObject *src, GAsyncResult *res, gpointer user_data) {
+    NasCtx *ctx = user_data;
+    QmiMessage *reply = qmi_device_command_full_finish(QMI_DEVICE(src), res, NULL);
+    if (reply) qmi_message_unref(reply);
+    run_nas_command(ctx);
+}
+
 static void on_alloc_nas(GObject *src, GAsyncResult *res, gpointer user_data) {
     NasCtx *ctx = user_data;
     GError *err = NULL;
@@ -1358,6 +1858,16 @@ static void on_alloc_nas(GObject *src, GAsyncResult *res, gpointer user_data) {
         return;
     }
     ctx->nas = QMI_CLIENT_NAS(cli);
+    if (ctx->nas_sub == 1 || ctx->bind_explicit) {
+        QmiMessage *req = qmi_message_new(QMI_SERVICE_NAS, qmi_client_get_cid(cli),
+                                          qmi_client_get_next_transaction_id(cli), 0x0045);
+        if (qmi_message_add_raw_tlv(req, 0x01, &ctx->nas_sub, 1, NULL)) {
+            qmi_device_command_full(ctx->dev, req, NULL, 3, NULL, on_nas_bind_ready, ctx);
+            qmi_message_unref(req);
+            return;
+        }
+        qmi_message_unref(req);
+    }
     run_nas_command(ctx);
 }
 
@@ -1658,6 +2168,17 @@ int main(int argc, char **argv) {
     ctx.argc = argc;
     ctx.argv = argv;
     ctx.exit_code = 1;
+    if (!strcmp(argv[1], "nas-poll")) {
+        const char *slot_arg = NULL;
+        for (int i = 2; i < argc; i++) {
+            if (!strcmp(argv[i], "--with-prefs")) ctx.poll_with_prefs = true;
+            else slot_arg = argv[i];
+        }
+        ctx.nas_sub = detect_active_nas_sub(slot_arg);
+        ctx.bind_explicit = true;
+    } else {
+        ctx.nas_sub = detect_active_nas_sub(NULL);
+    }
     ctx.loop = g_main_loop_new(NULL, FALSE);
 
     qrtr_bus_new(2000, NULL, on_bus_new, &ctx);

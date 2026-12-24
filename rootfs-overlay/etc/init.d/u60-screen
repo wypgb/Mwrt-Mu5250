@@ -12,28 +12,12 @@ start_service() {
 		chroot /proc/1/root /sbin/insmod /lib/modules/sitronix-ts.ko >/dev/null 2>&1 || :
 	fi
 
-	# Smoothly hand off DRM master (/dev/dri/card0) from early S03 u60-bootsplash with zero snow & zero black flash:
-	# Send SIGUSR1 so u60-bootsplash calls DRM_IOCTL_DROP_MASTER while keeping its dumb buffer fd open until
-	# u60-screen-ui flips the active QPIC CRTC directly onto the Home/Cover framebuffer!
-	rm -f /dev/.u60-bootsplash.dropped /dev/.u60-screen-ready 2>/dev/null || :
-	{ echo "3|启动服务" > /proc/1/root/tmp/.u60-boot-stage; } 2>/dev/null || :
-	_bspid=""
-	if [ -f /proc/1/root/tmp/.u60-bootsplash.pid ]; then
-		_bspid="$(cat /proc/1/root/tmp/.u60-bootsplash.pid 2>/dev/null || :)"
-	fi
-	[ -n "$_bspid" ] || _bspid="$(pidof u60-bootsplash 2>/dev/null | awk '{print $1}')"
-	if [ -n "$_bspid" ] && kill -0 "$_bspid" 2>/dev/null; then
-		kill -USR1 "$_bspid" 2>/dev/null || :
-		_w=0
-		while [ "$_w" -lt 40 ]; do
-			[ -f /dev/.u60-bootsplash.dropped ] && break
-			kill -0 "$_bspid" 2>/dev/null || break
-			sleep 0.03 2>/dev/null || sleep 1
-			_w=$((_w + 1))
-		done
-		(sleep 3; kill -TERM "$_bspid" 2>/dev/null || :; sleep 1; kill -KILL "$_bspid" 2>/dev/null || :) >/dev/null 2>&1 </dev/null &
-	fi
-	rm -f /proc/1/root/tmp/.u60-bootsplash.pid 2>/dev/null || :
+	# Keep u60-bootsplash animating at 60 FPS while u60-screen-ui loads FreeType fonts and polls initial state!
+	# u60-screen-ui's drm_disp_activate() signals SIGUSR1 only AFTER its first Lock/Home frame is fully rendered
+	# in disp.fb, then flips QPIC CRTC in a single VSYNC with zero black-screen gap.
+	rm -f /dev/.u60-bootsplash.dropped /dev/.u60-screen-ready /proc/1/root/tmp/.u60-screen-ready /tmp/.u60-screen-ready 2>/dev/null || :
+	{ echo "4|正在进入桌面" > /proc/1/root/tmp/.u60-boot-stage; } 2>/dev/null || :
+	(sleep 15; killall -TERM u60-bootsplash 2>/dev/null || :; rm -f /proc/1/root/tmp/.u60-bootsplash.pid 2>/dev/null || :) >/dev/null 2>&1 </dev/null &
 
 	procd_open_instance u60_screen
 	procd_set_param command /usr/sbin/u60-screen-ui

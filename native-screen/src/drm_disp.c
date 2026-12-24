@@ -163,7 +163,6 @@ int drm_disp_open_alloc(drm_disp_t *d)
         fprintf(stderr, "drm: open %s failed: %s\n", DEVUI_DRM_CARD, strerror(errno));
         return -1;
     }
-    (void)xioctl(d->fd, DRM_IOCTL_SET_MASTER, NULL);
 
     struct drm_mode_modeinfo mode;
     uint32_t connector_id = 0, crtc_id = 0;
@@ -334,6 +333,24 @@ void drm_disp_drop_master(drm_disp_t *d)
 {
     if (d && d->fd >= 0)
         (void)xioctl(d->fd, DRM_IOCTL_DROP_MASTER, NULL);
+}
+
+void drm_disp_finish_handoff(void)
+{
+    static const char *const ready_paths[] = {
+        "/dev/.u60-screen-ready",
+        "/proc/1/root/tmp/.u60-screen-ready",
+        "/tmp/.u60-screen-ready",
+        NULL
+    };
+    for (int i = 0; ready_paths[i]; i++) {
+        int fd = open(ready_paths[i], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+        if (fd >= 0) {
+            (void)write(fd, "1\n", 2);
+            close(fd);
+        }
+    }
+    signal_bootsplash_handoff(SIGTERM);
 }
 
 int drm_disp_init(drm_disp_t *d)

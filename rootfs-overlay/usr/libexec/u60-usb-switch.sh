@@ -1,5 +1,5 @@
 #!/bin/sh
-# Unified Cross-Platform High-Speed USB Gadget Switcher for U60 Pro (SDX75 / OpenWrt 25.12.6)
+# Unified Cross-Platform High-Speed USB Gadget Switcher for U60 Pro (SDX75 / OpenWrt 25.12.7)
 # Replaces stock /sbin/usb/compositions/usb_switch (via bind-mount in init mountns):
 #   - Primary default (macOS / iPhone / iPad / Windows 11 / Linux / Android 12+):
 #     1.2+ Gbps CDC-NCM (0x19d2:0x1408, functions/ncm.0) with 16KB NTB aggregation, qmult=32,

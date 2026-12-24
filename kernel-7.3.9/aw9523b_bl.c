@@ -67,16 +67,20 @@ static int aw9523b_hw_init(struct aw9523b_bl *bl)
 	if (bl->pwr_gpiod && !bl->pwr_on) {
 		gpiod_set_value_cansleep(bl->pwr_gpiod, 1);
 		bl->pwr_on = true;
-		msleep(100);
+		msleep(25);
 	}
-	if (bl->shdn_gpiod) {
+	/*
+	 * Only pulse AW9523B SHDN if chip is not already responding on I2C (e.g. cold
+	 * resume after suspend), so bootloader backlight stays completely flicker-free!
+	 */
+	id = i2c_smbus_read_byte_data(client, AW9523B_REG_CHIP_ID);
+	if (id != AW9523B_CHIP_ID_VAL && bl->shdn_gpiod) {
 		gpiod_set_value_cansleep(bl->shdn_gpiod, 0);
 		usleep_range(2000, 3000);
 		gpiod_set_value_cansleep(bl->shdn_gpiod, 1);
 		usleep_range(5000, 6000);
+		id = i2c_smbus_read_byte_data(client, AW9523B_REG_CHIP_ID);
 	}
-
-	id = i2c_smbus_read_byte_data(client, AW9523B_REG_CHIP_ID);
 	if (id < 0)
 		return id;
 	if (id != AW9523B_CHIP_ID_VAL) {
@@ -164,10 +168,8 @@ static int aw9523b_bl_probe(struct i2c_client *client)
 	bl->pwr_gpiod = devm_gpiod_get_optional(dev, "pwr", GPIOD_OUT_HIGH);
 	if (IS_ERR(bl->pwr_gpiod))
 		return dev_err_probe(dev, PTR_ERR(bl->pwr_gpiod), "failed to get pwr-gpio\n");
-	if (bl->pwr_gpiod) {
+	if (bl->pwr_gpiod)
 		bl->pwr_on = true;
-		msleep(100);
-	}
 
 	bl->shdn_gpiod = devm_gpiod_get_optional(dev, "shdn", GPIOD_OUT_HIGH);
 	if (IS_ERR(bl->shdn_gpiod))

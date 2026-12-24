@@ -1,5 +1,5 @@
 #!/bin/sh
-# Minimal, failsafe /etc/rc.common hook for U60 Pro (B31) Custom OpenWrt 25.12.6 boot takeover.
+# Minimal, failsafe /etc/rc.common hook for U60 Pro (B31) Custom OpenWrt 25.12.7 boot takeover.
 # Original stock /etc/rc.common is preserved untouched at /etc/rc.common.stock.
 
 if [ "${U60_STOCK_FALLBACK:-0}" != "1" ] && [ "${2:-}" = "boot" ] && [ -d /data/openwrt-custom/boot ]; then

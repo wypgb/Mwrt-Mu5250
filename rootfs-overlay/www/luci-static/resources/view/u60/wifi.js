@@ -368,16 +368,33 @@ return view.extend({
 					)
 				]),
 				E('div', {}, [
-					E('label', { 'style': 'display:block;font-size:12px;margin-bottom:4px;font-weight:600;' }, [ '发射功率上限 (dBm)' ]),
-					E('input', {
-						'id': 'u60-wf-txp-' + bandKey,
-						'type': 'number',
-						'min': '8',
-						'max': '30',
-						'class': 'cbi-input-text',
-						'style': 'width:100%;',
-						'value': String(r.txpower || 30)
-					})
+					E('label', { 'style': 'display:block;font-size:12px;margin-bottom:4px;font-weight:600;' }, [ '发射功率档位' ]),
+					(function() {
+						var curTxp = Number(r.txpower || 30);
+						if (!Number.isFinite(curTxp) || curTxp < 8 || curTxp > 30)
+							curTxp = 30;
+						var txpOptions = [
+							[ 14, '节能 (14 dBm)' ],
+							[ 18, '标准 (18 dBm)' ],
+							[ 21, '均衡 (21 dBm)' ],
+							[ 24, '增强 (24 dBm)' ],
+							[ 27, '强劲 (27 dBm)' ],
+							[ 30, '高功率 (30 dBm)' ]
+						];
+						if (!txpOptions.some(function(o) { return o[0] === curTxp; })) {
+							txpOptions.push([ curTxp, '自定义 (' + curTxp + ' dBm)' ]);
+							txpOptions.sort(function(a, b) { return a[0] - b[0]; });
+						}
+						return E('select', {
+							'id': 'u60-wf-txp-' + bandKey,
+							'class': 'cbi-input-select',
+							'style': 'width:100%;'
+						},
+							txpOptions.map(function(tp) {
+								return E('option', { 'value': String(tp[0]), 'selected': curTxp === tp[0] ? '' : null }, [ tp[1] ]);
+							})
+						);
+					})()
 				])
 			])
 		]);

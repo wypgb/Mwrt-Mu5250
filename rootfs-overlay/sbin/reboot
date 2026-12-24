@@ -1,5 +1,5 @@
 #!/bin/sh
-# Safe hardware reboot wrapper for OpenWrt 25.12.6 subreaper userspace on U60 Pro (B31).
+# Safe hardware reboot wrapper for OpenWrt 25.12.7 subreaper userspace on U60 Pro (B31).
 # Symmetrically holds dummy_vote_for_reboot wakelock (matching Qualcomm proxy_vote.init), enforces single-entry
 # anti-crash lock + download_mode=0, stops QMI pollers & WDS 5G cleanly, syncs ext4, and triggers kernel reboot.
 
@@ -25,15 +25,35 @@ fi
 mkdir /tmp/.u60-shutdown.lock 2>/dev/null || exit 0
 
 rm -f /data/openwrt-custom/state/poweroff_charger_once 2>/dev/null || :
-# Cleanly quiesce /data-writing services and background QMI/Diag pollers before tearing down
-# WDS PDU session and forcing kernel reboot, preventing ext4 metadata races on /data.
-for _svc in u60-screen u60-voice u60-modemd; do
-	[ -x "/etc/init.d/$_svc" ] && "/etc/init.d/$_svc" stop >/dev/null 2>&1 || :
-done
-pkill -TERM -f '[u]60-qmi-diag' >/dev/null 2>&1 || :
-sync
-/etc/init.d/u60-5g stop >/dev/null 2>&1 || :
-sync
-sleep 1
-sync
+case "$(uname -r 2>/dev/null || :)" in
+	5.15*)
+		# Legacy single-slot 5.15 takeover: cleanly tear down QMI WDS before sys_reboot
+		for _svc in u60-screen u60-voice u60-modemd; do
+			[ -x "/etc/init.d/$_svc" ] && "/etc/init.d/$_svc" stop >/dev/null 2>&1 || :
+		done
+		pkill -TERM -f '[u]60-qmi-diag' >/dev/null 2>&1 || :
+		sync
+		/etc/init.d/u60-5g stop >/dev/null 2>&1 || :
+		sync
+		sleep 1
+		sync
+		;;
+	*)
+		# Mainline 7.x Dual-Slot (Slot B): blank LCD immediately for instant UI feedback,
+		# flush state-writing daemons & ext4, and reset SoC without blocking 35-90s on MHI/WDS teardown.
+		sysw /sys/class/leds/led:lcd/brightness 0
+		sysw /sys/class/power_supply/usb/otg_powerbank 0
+		killall -TERM u60-modemd u60-screen-ui tailscaled 2>/dev/null || :
+		pkill -TERM -f '[u]60-qmi-diag' >/dev/null 2>&1 || :
+		sync
+		if [ "$#" -eq 0 ] && [ ! -r /sys/kernel/u60_failsafe/fast_shutdown ] && [ -w /proc/sysrq-trigger ]; then
+			{ printf 'u' > /proc/sysrq-trigger; } 2>/dev/null || :
+			sleep 0.2 2>/dev/null || sleep 1
+			sync
+			{ printf 'b' > /proc/sysrq-trigger; } 2>/dev/null || :
+		fi
+		sleep 0.1 2>/dev/null || sleep 1
+		sync
+		;;
+esac
 exec /bin/busybox reboot -f "$@"

@@ -4733,7 +4733,7 @@
       <section class="card">
         <h3 class="sec-title">系统状态与快捷服务</h3>
         <div class="muted" style="line-height:1.8;">
-          系统版本：<b>${esc(sys.openwrt_version || 'Mwrt 25.12.6 (U60 Pro)')}</b><br>
+          系统版本：<b>${esc(sys.openwrt_version || 'Mwrt 25.12.7 (U60 Pro)')}</b><br>
           内核版本：<b>${esc(sys.kernel || '7.3.9-u60pro')}</b> (${esc(sys.boot_mode || 'persistent')})<br>
           运行时长：<b>${fmtUptime(sys.uptime_sec)}</b> · CPU 负载 <b>${sys.cpu_pct ?? 0}%</b><br>
           可用内存：<b>${sys.mem_avail_mb ?? '--'} MB</b> / ${sys.mem_total_mb ?? '--'} MB
@@ -5008,7 +5008,7 @@
       body.className = 'sheet';
       body.innerHTML = `
         <h3 style="margin-top:0;">确认重启 U60 Pro？</h3>
-        <p class="muted">设备将在约 20 秒内重启回到 Mwrt 25.12.6 并自动恢复 5G 蜂窝与 Wi-Fi 7 网络服务。</p>
+        <p class="muted">设备将在约 20 秒内重启回到 Mwrt 25.12.7 并自动恢复 5G 蜂窝与 Wi-Fi 7 网络服务。</p>
         <div class="grid-2" style="margin-top:14px;">
           <button class="btn-soft" id="rb-cancel">取消</button>
           <button class="btn-danger" id="rb-ok">确认重启</button>

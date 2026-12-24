@@ -14,6 +14,7 @@ mkdir -p /tmp/run /tmp/resolv.conf.d
 restore_5g_dns() {
 	if [ -f "$RESOLV_5G_BAK" ]; then
 		cp -f "$RESOLV_5G_BAK" "$RESOLV_AUTO" 2>/dev/null || :
+		killall -HUP dnsmasq 2>/dev/null || :
 	fi
 	case "$(head -n 1 "$RESOLV_AUTO" 2>/dev/null || :)" in
 		'# u60-repeater')
@@ -256,6 +257,9 @@ EOF
 			esac
 		done
 		set +f
+		if [ -z "$DNS_LIST" ] && [ -n "$GW_FIRST" ]; then
+			DNS_LIST="$GW_FIRST"
+		fi
 		if [ -n "$DNS_LIST" ]; then
 			{
 				printf '# u60-repeater\n'
@@ -266,6 +270,7 @@ EOF
 				set +f
 			} > "${RESOLV_AUTO}.tmp"
 			mv "${RESOLV_AUTO}.tmp" "$RESOLV_AUTO"
+			killall -HUP dnsmasq 2>/dev/null || :
 		else
 			# DHCP may renew successfully without option 6. Restore the saved
 			# cellular resolver instead of retaining stale repeater DNS.

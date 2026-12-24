@@ -4,6 +4,7 @@
 'require fs';
 'require ui';
 'require rpc';
+'require poll';
 
 var MODULE_DESC_ZH = {
 	'tcp_bbr': 'TCP BBR 拥塞控制算法模块',
@@ -119,9 +120,18 @@ var CSS_TEXT = [
 
 function fmtSize(b) {
 	b = Number(b || 0);
+	if (b >= 1073741824) return (b / 1073741824).toFixed(2) + ' GB';
 	if (b >= 1048576) return (b / 1048576).toFixed(2) + ' MB';
 	if (b >= 1024) return (b / 1024).toFixed(1) + ' KB';
 	return b + ' B';
+}
+
+function fmtRate(bps) {
+	bps = Number(bps || 0);
+	if (bps >= 1e9) return (bps / 1e9).toFixed(2) + ' Gbps';
+	if (bps >= 1e6) return (bps / 1e6).toFixed(1) + ' Mbps';
+	if (bps >= 1e3) return (bps / 1e3).toFixed(0) + ' Kbps';
+	return '0 Kbps';
 }
 
 function toastMsg(msg, style) {
@@ -346,8 +356,7 @@ return view.extend({
 		});
 	},
 
-	renderIpaCard: function(d) {
-		var self = this;
+	computeIpaTexts: function(d, rxBps, txBps) {
 		var ipa = (d && d.ipa) || {};
 		var sup = !!ipa.supported;
 		var act = !!ipa.active;
@@ -361,10 +370,115 @@ return view.extend({
 		var engineVal = isMainline
 			? (act ? '内核原生卸载 · DDR-NAT + WDI3_V2' : '软件转发（硬件加速已停用）')
 			: ((ipa.ipacm_running ? ('ipacm (PID ' + (ipa.ipacm_pid || '--') + ')') : 'ipacm 未运行') + ' · WDI3 ' + (wcfg || '0'));
+		var fTot = Number(ipa.offload_flows || 0);
+		var f4 = Number(ipa.offload_v4_flows || 0);
+		var f6 = Number(ipa.offload_v6_flows || 0);
+		var flowDetail = (fTot > 0 && (f4 > 0 || f6 > 0)) ? (' (IPv4 ' + f4 + ' / IPv6 ' + f6 + ')') : '';
 		var engineSub = isMainline
-			? ('活跃硬件加速流：' + Number(ipa.offload_flows || 0) + ' 条 · 满 ' + (ipa.pkt_threshold || 4) + ' 包触发卸载')
-			: ('硬件流触发阈值：' + (ipa.pkt_threshold || 5) + ' 个数据包后卸载');
+			? ('活跃硬件加速流：' + fTot + ' 条' + flowDetail)
+			: 'IPv4 / IPv6 双栈硬件直通';
 		var ftVal = act ? 'IPv4 DDR-NAT + IPv6 路由双栈零拷贝直通' : 'Linux 内核软件网桥转发';
+		var ftSub = 'IPA 管道数据包：↓ ' + Number(ipa.hw_rx_pkts || 0).toLocaleString() +
+			' / ↑ ' + Number(ipa.hw_tx_pkts || 0).toLocaleString() + ' 包';
+		var bytesLbl = 'IPA 硬件管道累计流量 (' + (ipa.wan_iface || 'rmnet_data0') + ')';
+		var bytesVal = '↓ ' + fmtSize(ipa.hw_rx_bytes || 0) + ' / ↑ ' + fmtSize(ipa.hw_tx_bytes || 0);
+		var hasLiveBps = (Number(rxBps || 0) + Number(txBps || 0)) >= 1024;
+		var bytesSub = hasLiveBps
+			? ('实时速率：↓ ' + fmtRate(rxBps) + ' / ↑ ' + fmtRate(txBps) + ' · 已合入总统计')
+			: '每 2 秒实时刷新 · 已自动合入首页实时网速与流量配额统计';
+
+		return {
+			sup: sup, act: act, en: en, isMainline: isMainline,
+			bCls: bCls, bTxt: bTxt,
+			engineVal: engineVal, engineSub: engineSub,
+			ftVal: ftVal, ftSub: ftSub,
+			bytesLbl: bytesLbl, bytesVal: bytesVal, bytesSub: bytesSub
+		};
+	},
+
+	pollIpaLive: function() {
+		var self = this;
+		if (self.ipaPolling) return Promise.resolve();
+		if (typeof document !== 'undefined' && document.hidden) return Promise.resolve();
+		if (!self.rootEl || !self.ipaRefs || (typeof document !== 'undefined' && !document.body.contains(self.rootEl)))
+			return Promise.resolve();
+
+		self.ipaPolling = true;
+		var nowBootMs = Date.now();
+		if (!self.lastWebBeat || (nowBootMs - self.lastWebBeat) >= 12000) {
+			self.lastWebBeat = nowBootMs;
+			fs.write('/tmp/u60-web.active', String(Math.floor(nowBootMs / 1000))).catch(function() {});
+		}
+		return fs.read('/tmp/u60-state.json').then(function(raw) {
+			self.ipaPolling = false;
+			var st = null;
+			try { st = JSON.parse(raw || ''); } catch (e) {}
+			var j = st && st.system && st.system.ipa_accel;
+			if (!j || !self.ipaRefs) return;
+			if (!j.kernel && st.system && st.system.kernel) j.kernel = st.system.kernel;
+
+			var nowMs = Date.now();
+			var rxB = Number(j.hw_rx_bytes || 0);
+			var txB = Number(j.hw_tx_bytes || 0);
+			var rxBps = 0, txBps = 0;
+			if (self.prevIpaTs > 0 && nowMs > self.prevIpaTs && rxB >= self.prevIpaRx && txB >= self.prevIpaTx) {
+				var dtS = (nowMs - self.prevIpaTs) / 1000;
+				if (dtS >= 0.5) {
+					rxBps = ((rxB - self.prevIpaRx) * 8) / dtS;
+					txBps = ((txB - self.prevIpaTx) * 8) / dtS;
+				}
+			}
+			self.prevIpaTs = nowMs;
+			self.prevIpaRx = rxB;
+			self.prevIpaTx = txB;
+
+			if (!self.data) self.data = {};
+			self.data.ipa = j;
+			var t = self.computeIpaTexts(self.data, rxBps, txBps);
+			var r = self.ipaRefs;
+			if (r.badge) { r.badge.className = 'ukm-badge ' + t.bCls; r.badge.textContent = t.bTxt; }
+			if (r.engineVal) r.engineVal.textContent = t.engineVal;
+			if (r.engineSub) r.engineSub.textContent = t.engineSub;
+			if (r.ftVal) r.ftVal.textContent = t.ftVal;
+			if (r.ftSub) r.ftSub.textContent = t.ftSub;
+			if (r.bytesLbl) r.bytesLbl.textContent = t.bytesLbl;
+			if (r.bytesVal) r.bytesVal.textContent = t.bytesVal;
+			if (r.bytesSub) r.bytesSub.textContent = t.bytesSub;
+		}).catch(function() {
+			self.ipaPolling = false;
+		});
+	},
+
+	renderIpaCard: function(d) {
+		var self = this;
+		var t = self.computeIpaTexts(d, 0, 0);
+		var sup = t.sup, en = t.en, isMainline = t.isMainline;
+		var ipa = (d && d.ipa) || {};
+		if (!self.prevIpaTs && ipa.hw_rx_bytes != null) {
+			self.prevIpaTs = Date.now();
+			self.prevIpaRx = Number(ipa.hw_rx_bytes || 0);
+			self.prevIpaTx = Number(ipa.hw_tx_bytes || 0);
+		}
+
+		var badgeEl = E('span', { 'class': 'ukm-badge ' + t.bCls }, [ t.bTxt ]);
+		var engineValEl = E('div', { 'class': 'ukm-stat-val' }, [ t.engineVal ]);
+		var engineSubEl = E('div', { 'class': 'ukm-stat-sub' }, [ t.engineSub ]);
+		var ftValEl = E('div', { 'class': 'ukm-stat-val' }, [ t.ftVal ]);
+		var ftSubEl = E('div', { 'class': 'ukm-stat-sub' }, [ t.ftSub ]);
+		var bytesLblEl = E('div', { 'class': 'ukm-stat-lbl' }, [ t.bytesLbl ]);
+		var bytesValEl = E('div', { 'class': 'ukm-stat-val ukm-mono' }, [ t.bytesVal ]);
+		var bytesSubEl = E('div', { 'class': 'ukm-stat-sub' }, [ t.bytesSub ]);
+
+		self.ipaRefs = sup ? {
+			badge: badgeEl,
+			engineVal: engineValEl,
+			engineSub: engineSubEl,
+			ftVal: ftValEl,
+			ftSub: ftSubEl,
+			bytesLbl: bytesLblEl,
+			bytesVal: bytesValEl,
+			bytesSub: bytesSubEl
+		} : null;
 
 		return E('div', { 'class': 'ukm-card' }, [
 			E('div', { 'class': 'ukm-row-between' }, [
@@ -373,7 +487,7 @@ return view.extend({
 						E('div', { 'class': 'ukm-sec-title' }, [
 							'Qualcomm SDX75 IPAv5.5 + WCN7850 WDI3 硬件转发加速'
 						]),
-						E('span', { 'class': 'ukm-badge ' + bCls }, [ bTxt ])
+						badgeEl
 					]),
 					E('div', { 'style': 'font-size:12.5px;opacity:0.75;margin-top:5px;' }, [
 'IPv4 DDR-NAT 与 IPv6 路由流量由主线内核原生 IPAv5.5 硬件协处理器、Wi-Fi 7 WDI3 环形队列与 nf_flowtable 零拷贝硬件卸载。'
@@ -406,23 +520,18 @@ return view.extend({
 			sup ? E('div', { 'class': 'ukm-grid-3' }, [
 				E('div', { 'class': 'ukm-stat' }, [
 					E('div', { 'class': 'ukm-stat-lbl' }, [ isMainline ? '硬件加速引擎与无线管道' : '控制守护进程与无线管道' ]),
-					E('div', { 'class': 'ukm-stat-val' }, [ engineVal ]),
-					E('div', { 'class': 'ukm-stat-sub' }, [ engineSub ])
+					engineValEl,
+					engineSubEl
 				]),
 				E('div', { 'class': 'ukm-stat' }, [
 					E('div', { 'class': 'ukm-stat-lbl' }, [ '双栈硬件流表状态' ]),
-					E('div', { 'class': 'ukm-stat-val' }, [ ftVal ]),
-					E('div', { 'class': 'ukm-stat-sub' }, [
-						'IPA 管道数据包：↓ ' + Number(ipa.hw_rx_pkts || 0).toLocaleString() +
-						' / ↑ ' + Number(ipa.hw_tx_pkts || 0).toLocaleString() + ' 包'
-					])
+					ftValEl,
+					ftSubEl
 				]),
 				E('div', { 'class': 'ukm-stat' }, [
-					E('div', { 'class': 'ukm-stat-lbl' }, [ 'IPA 硬件管道累计流量 (' + (ipa.wan_iface || 'rmnet_data0') + ')' ]),
-					E('div', { 'class': 'ukm-stat-val ukm-mono' }, [
-						'↓ ' + fmtSize(ipa.hw_rx_bytes || 0) + ' / ↑ ' + fmtSize(ipa.hw_tx_bytes || 0)
-					]),
-					E('div', { 'class': 'ukm-stat-sub' }, [ '已自动合入首页实时网速与流量配额统计' ])
+					bytesLblEl,
+					bytesValEl,
+					bytesSubEl
 				])
 			]) : ''
 		]);
@@ -1091,6 +1200,10 @@ return view.extend({
 		this.data = data || {};
 		this.rootEl = E('div', { 'class': 'ukm-wrap' });
 		this.rerenderRoot();
+		if (!this.pollRegistered) {
+			this.pollRegistered = true;
+			poll.add(L.bind(this.pollIpaLive, this), 2);
+		}
 		return this.rootEl;
 	},
 

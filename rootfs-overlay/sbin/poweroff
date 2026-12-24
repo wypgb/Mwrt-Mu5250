@@ -1,5 +1,5 @@
 #!/bin/sh
-# Safe hardware poweroff wrapper for OpenWrt 25.12.6 subreaper userspace on U60 Pro (B31).
+# Safe hardware poweroff wrapper for OpenWrt 25.12.7 subreaper userspace on U60 Pro (B31).
 # Symmetrically holds dummy_vote_for_reboot wakelock, enforces single-entry anti-crash lock, stops WDS 5G cleanly,
 # saves battery %, flushes stock fuel-gauge state, records off-mode charging intent, and triggers PMIC poweroff.
 
@@ -48,9 +48,17 @@ case "$_cap" in
 esac
 
 sysw /sys/class/leds/led:lcd/brightness 0
-/etc/init.d/u60-modemd stop >/dev/null 2>&1 || :
-pkill -TERM -f '[u]60-qmi-diag' >/dev/null 2>&1 || :
-/etc/init.d/u60-5g stop >/dev/null 2>&1 || :
+case "$(uname -r 2>/dev/null || :)" in
+	5.15*)
+		/etc/init.d/u60-modemd stop >/dev/null 2>&1 || :
+		pkill -TERM -f '[u]60-qmi-diag' >/dev/null 2>&1 || :
+		/etc/init.d/u60-5g stop >/dev/null 2>&1 || :
+		;;
+	*)
+		killall -TERM u60-modemd tailscaled 2>/dev/null || :
+		pkill -TERM -f '[u]60-qmi-diag' >/dev/null 2>&1 || :
+		;;
+esac
 
 # Match Stock zte_bsp_do_action_before_shutdown_sync so battery fuel-gauge & off-mode charging work cleanly
 sysw /sys/class/power/zte_power/battery_zte/scene_record 1

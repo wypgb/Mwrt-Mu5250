@@ -4,29 +4,12 @@ START=22
 STOP=20
 USE_PROCD=1
 
-kill_u60_hapd_orphans() {
-	local c p pid comm
-	for c in /proc/[0-9]*/cmdline; do
-		[ -r "$c" ] || continue
-		p="${c%/cmdline}"
-		pid="${p#/proc/}"
-		[ "$pid" != "$$" ] || continue
-		comm="$(cat "$p/comm" 2>/dev/null || :)"
-		case "$comm" in
-			hostapd|wpad|.u60-hostapd*|wpa_supplicant|ld-musl-aarch64|u60-wifi-hapd*|u60-wifi-sta*)
-				if grep -qaE "/var/run/hostapd-u60/|/tmp/\.u60-hostapd|/proc/1/root/usr/sbin/(hostapd|wpa_supplicant)|/usr/sbin/(hostapd|wpa_supplicant)" "$c" 2>/dev/null; then
-					kill "$pid" 2>/dev/null || :
-				fi
-				;;
-		esac
-	done
-}
-
 start_service() {
+	[ -w /proc/1/root/tmp/.u60-boot-stage ] && { echo "2|配置 Wi-Fi 7 网络" > /proc/1/root/tmp/.u60-boot-stage; } 2>/dev/null || :
 	/usr/sbin/u60-wifi-mgr prepare >/dev/null 2>&1 || :
 	[ -x /usr/libexec/u60-perf-tune.sh ] && /usr/libexec/u60-perf-tune.sh runtime >/dev/null 2>&1 || :
 
-	if [ -f /var/run/hostapd-u60/wlan0.conf ] || [ -f /var/run/hostapd-u60/wlan2.conf ] || [ -f /var/run/hostapd-u60/wlan2-link0.conf ]; then
+	if [ -f /var/run/hostapd-u60/wlan0.conf ] || [ -f /var/run/hostapd-u60/wlan2.conf ]; then
 		procd_open_instance hostapd_ap
 		procd_set_param command /usr/libexec/u60-wifi-hapd.sh
 		procd_set_param respawn 3600 5 0
@@ -53,10 +36,20 @@ start_service() {
 }
 
 stop_service() {
-	kill_u60_hapd_orphans
-	usleep 250000 2>/dev/null || sleep 1
-	kill_u60_hapd_orphans
-	rm -f /var/run/hostapd/wlan0* /var/run/hostapd/wlan2* /var/run/wpa_supplicant/wlan0 /tmp/run/u60-sta-launching.wlan0 2>/dev/null || :
+	for c in /proc/[0-9]*/cmdline; do
+		p="${c%/cmdline}"
+		pid="${p#/proc/}"
+		[ "$pid" != "$$" ] || continue
+		comm="$(cat "$p/comm" 2>/dev/null || :)"
+		case "$comm" in
+			hostapd|wpa_supplicant|ld-musl-aarch64|u60-wifi-hapd*|u60-wifi-sta*)
+				if grep -qaE "/var/run/hostapd-u60/|/proc/1/root/usr/sbin/(hostapd|wpa_supplicant)|/usr/sbin/(hostapd|wpa_supplicant)" "$c" 2>/dev/null; then
+					kill "$pid" 2>/dev/null || :
+				fi
+				;;
+		esac
+	done
+	rm -f /var/run/hostapd/wlan0 /var/run/hostapd/wlan2 /var/run/wpa_supplicant/wlan0 /tmp/run/u60-sta-launching.wlan0 2>/dev/null || :
 	for IFACE in wlan2 wlan0; do
 		if [ -d "/sys/class/net/${IFACE}" ]; then
 			ip link set dev "$IFACE" down 2>/dev/null || :

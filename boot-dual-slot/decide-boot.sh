@@ -1,5 +1,5 @@
 #!/bin/sh
-# Early boot decision evaluator for U60 Pro (B31) Custom OpenWrt 25.12.6 takeover.
+# Early boot decision evaluator for U60 Pro (B31) Custom OpenWrt 25.12.7 takeover.
 # Invoked once per boot right after /etc overlay and /data are mounted at S03.
 set -u
 umask 022
@@ -37,11 +37,94 @@ mkdir -p "$STATE_DIR" 2>/dev/null || {
 	exit 0
 }
 
+get_stock_tz_offset_sec() {
+	if [ -f /etc/config/zwrt_zte_sntp ] && [ "$(tr -d ' \t\r\n' < /etc/TZ 2>/dev/null || :)" = "UTC" ]; then
+		_tfu="$(sed -n "s/^[[:space:]]*option[[:space:]]\+time_from_utc[[:space:]]\+'\([^']*\)'.*/\1/p" /etc/config/zwrt_zte_sntp 2>/dev/null | head -n 1)"
+		if [ -z "$_tfu" ]; then
+			_tfu="$(sed -n "s/^[[:space:]]*option[[:space:]]\+timezone[[:space:]]\+'\([^']*\)'.*/\1/p" /etc/config/zwrt_zte_sntp 2>/dev/null | head -n 1)"
+		fi
+		awk -v v="${_tfu:-8}" 'BEGIN { x = (v + 0) * 3600; printf "%d\n", int(x + (x >= 0 ? 0.5 : -0.5)) }' 2>/dev/null || echo 28800
+	else
+		echo 0
+	fi
+}
+
+seed_stock_clock_if_stale() {
+	_cur_epoch="$(date +%s 2>/dev/null || echo 0)"
+	if [ "${_cur_epoch:-0}" -lt 1767225600 ] 2>/dev/null && [ -r "$STATE_DIR/last_utc_epoch" ]; then
+		_seed_utc="$(tr -dc '0-9' < "$STATE_DIR/last_utc_epoch" 2>/dev/null || :)"
+		if [ -n "$_seed_utc" ] && [ "$_seed_utc" -gt 1767225600 ] 2>/dev/null; then
+			_tz_off="$(get_stock_tz_offset_sec)"
+			_up_sec="$(awk '{printf "%d\n", int($1)}' /proc/uptime 2>/dev/null || echo 0)"
+			date -s "@$((_seed_utc + _tz_off + _up_sec))" >/dev/null 2>&1 || :
+		fi
+	fi
+}
+
+trim_stock_key_log() {
+	# Keep /data/logfs/key.log compact (<= 128 KB) in-place (preserving syslogd's O_APPEND inode
+	# plus the latest QCI/5QI and session_ambr entries) so 1s log-polling tools take <2ms instead of 900ms.
+	_klog="/data/logfs/key.log"
+	[ -f "$_klog" ] || return 0
+	_ksz="$(wc -c < "$_klog" 2>/dev/null | tr -dc '0-9' || echo 0)"
+	if [ "${_ksz:-0}" -gt 131072 ] 2>/dev/null; then
+		_ktrim="/tmp/.u60-keylog.trim.$$"
+		{
+			grep -hEi 'qci|5qi' "$_klog" 2>/dev/null | tail -n 3 || :
+			grep -hE 'dnn=.*session_ambr' "$_klog" 2>/dev/null | tail -n 3 || :
+			tail -n 300 "$_klog" 2>/dev/null || :
+		} > "$_ktrim" 2>/dev/null && [ -s "$_ktrim" ] && cat "$_ktrim" > "$_klog" 2>/dev/null || :
+		rm -f "$_ktrim" 2>/dev/null || :
+	fi
+}
+
 start_stock_ssr_guard() {
 	# When booting Stock B31 (including emergency fallback where u60-bootctl stock wasn't run beforehand):
-	# 1. Restore factory WCNSS_qcom_cfg.ini (gIPAConfig=0x46d) and Thin_UI=1 (set-voice-nv 0) as soon as MPSS
+	# 1. Trim oversized /data/logfs/key.log in-place at S03 + every 5 min so 1s QCI polling burns <1% CPU.
+	# 2. Seed Stock clock at S03 and re-apply if S09 time_daemon resets CLOCK_REALTIME before WAN NTP syncs.
+	# 3. Pre-load sitronix touchscreen at ~6s (while bootloader logo is static) so S48 TUFormBootAnimation
+	#    never stalls on mtdev2tuio.sh's 1.1s ts_pw_reset display freeze.
+	# 4. Restore factory WCNSS_qcom_cfg.ini (gIPAConfig=0x46d) and Thin_UI=1 (set-voice-nv 0) as soon as MPSS
 	#    reaches 'running' so Stock's ipacm/qcrilNrd NEVER freezes or asserts!
-	# 2. Start qti_adpld early once MPSS boots, and auto-refresh zte_topsw_nwinfo on any SSR.
+	trim_stock_key_log
+	if [ -f /etc/config/zwrt_zte_sntp ] && [ -x /sbin/uci ] && grep -q "option server0 'time\.windows\.com'" /etc/config/zwrt_zte_sntp 2>/dev/null; then
+		/sbin/uci set zwrt_zte_sntp.settings.server0='Other' 2>/dev/null || :
+		/sbin/uci set zwrt_zte_sntp.settings.other_server0='ntp.aliyun.com' 2>/dev/null || :
+		/sbin/uci set zwrt_zte_sntp.settings.server1='Other' 2>/dev/null || :
+		/sbin/uci set zwrt_zte_sntp.settings.other_server1='ntp.tencent.com' 2>/dev/null || :
+		/sbin/uci set zwrt_zte_sntp.settings.server2='asia.pool.ntp.org' 2>/dev/null || :
+		/sbin/uci commit zwrt_zte_sntp 2>/dev/null || :
+	fi
+	seed_stock_clock_if_stale
+	(
+		sleep 2
+		if [ -f /usr/bin/mtdev2tuio.sh ] && [ ! -d /sys/module/sitronix_ts ] && [ ! -d /sys/module/sitronix_ts_spi ]; then
+			sh /usr/bin/mtdev2tuio.sh >/dev/null 2>&1 || :
+		fi
+	) >/dev/null 2>&1 </dev/null &
+	(
+		for _nw in $(seq 1 45); do
+			seed_stock_clock_if_stale
+			if ip -4 route show default 2>/dev/null | grep -q 'default' || ip -6 route show default 2>/dev/null | grep -q 'default'; then
+				sleep 3
+				if [ -x /sbin/zte_ntp_cy.sh ] && ! pidof ntpclient >/dev/null 2>&1; then
+					sh /sbin/zte_ntp_cy.sh restart >/dev/null 2>&1 || :
+				fi
+				sleep 5
+				_tz_s="$(get_stock_tz_offset_sec)"
+				_now_s="$(date +%s 2>/dev/null || echo 0)"
+				_utc_s=$((_now_s - _tz_s))
+				if [ "$_utc_s" -gt 1767225600 ] 2>/dev/null; then
+					echo "$_utc_s" > "$STATE_DIR/last_utc_epoch" 2>/dev/null || :
+				fi
+				break
+			fi
+			sleep 2
+		done
+		while sleep 300; do
+			trim_stock_key_log
+		done
+	) >/dev/null 2>&1 </dev/null &
 	if [ -s "$STATE_DIR/WCNSS_qcom_cfg.ini.stock" ] && [ -f /etc/misc/wifi/WCNSS_qcom_cfg.ini ]; then
 		if grep -q '^gIPAConfig=0$' /etc/misc/wifi/WCNSS_qcom_cfg.ini 2>/dev/null; then
 			cp -f "$STATE_DIR/WCNSS_qcom_cfg.ini.stock" /etc/misc/wifi/WCNSS_qcom_cfg.ini 2>/dev/null || :
@@ -88,14 +171,34 @@ start_stock_ssr_guard() {
 		done
 		for _i in $(seq 1 30); do
 			if [ "$(cat /sys/class/remoteproc/remoteproc0/state 2>/dev/null || :)" = "running" ]; then
+				_need_full_restore=0
+				if [ -f "$STATE_DIR/.restore-stock-modem" ]; then
+					rm -f "$STATE_DIR/.restore-stock-modem" 2>/dev/null || :
+					_need_full_restore=1
+				fi
 				for _qd in "$CUSTOM_BASE/current/usr/libexec/u60-qmi-diag" /usr/libexec/u60-qmi-diag; do
 					if [ -x "$_qd" ] && [ -x /lib/ld-musl-aarch64.so.1 ]; then
 						/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" unlock-nr >/dev/null 2>&1 || :
 						/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" unlock-lte >/dev/null 2>&1 || :
+						if [ "$_need_full_restore" = "1" ]; then
+							if grep -q '"nr_locked":[[:space:]]*true' "$STATE_DIR/modem-lock.json" 2>/dev/null; then
+								printf '\002' > /tmp/.u60-lt02.bin
+								/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" efs-rm /nv/item_files/modem/nr5g/RRC/pref_freq_list >/dev/null 2>&1 || :
+								/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" efs-put /nv/item_files/modem/nr5g/RRC/lock_type /tmp/.u60-lt02.bin >/dev/null 2>&1 || :
+								rm -f /tmp/.u60-lt02.bin
+							fi
+							if [ -s "$STATE_DIR/efs-backup/irat_search_timer.orig" ]; then
+								/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" efs-put /nv/item_files/modem/nas/irat_search_timer "$STATE_DIR/efs-backup/irat_search_timer.orig" >/dev/null 2>&1 || :
+							fi
+						fi
 						/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib "$_qd" set-voice-nv 0 >/dev/null 2>&1 || :
 						break
 					fi
 				done
+				if [ "$_need_full_restore" = "1" ] && [ -x "$CUSTOM_BASE/current/usr/sbin/u60-nas-ctl" ] && [ -x "$CUSTOM_BASE/current/lib/ld-musl-aarch64.so.1" ]; then
+					"$CUSTOM_BASE/current/lib/ld-musl-aarch64.so.1" --library-path "$CUSTOM_BASE/current/usr/lib:$CUSTOM_BASE/current/lib" \
+						"$CUSTOM_BASE/current/usr/sbin/u60-nas-ctl" reset-all >/dev/null 2>&1 || :
+				fi
 				[ -x /etc/init.d/qti_adpld.init ] && /etc/init.d/qti_adpld.init start >/dev/null 2>&1 || :
 				break
 			fi
@@ -161,6 +264,130 @@ EOF
 		fi
 	fi
 
+	# Make /usr/bin/mtdev2tuio.sh idempotent in RAM so early boot TP init (~6s) skips the 1.1s
+	# ts_pw_reset display freeze when TUFormBootAnimation invokes mtdev2tuio.sh at S48 (~37s).
+	if [ -f /usr/bin/mtdev2tuio.sh ] && [ ! -e "$_hdir/mtdev2tuio.orig" ]; then
+		: > "$_hdir/mtdev2tuio.orig"
+		if mount --bind /usr/bin/mtdev2tuio.sh "$_hdir/mtdev2tuio.orig" 2>/dev/null; then
+			cat > "$_hdir/mtdev2tuio.wrap" <<'EOF'
+#!/bin/sh
+if [ -d /sys/module/sitronix_ts ] || [ -d /sys/module/sitronix_ts_spi ]; then
+	exit 0
+fi
+mkdir -p /tmp/.u60-mtdev-lock 2>/dev/null || {
+	for _mw in 1 2 3 4 5 6; do
+		[ -d /sys/module/sitronix_ts ] && exit 0
+		sleep 1
+	done
+	exit 0
+}
+sh /tmp/.u60-stock-ui/mtdev2tuio.orig "$@"
+_rc=$?
+rmdir /tmp/.u60-mtdev-lock 2>/dev/null || :
+exit $_rc
+EOF
+			chmod 0755 "$_hdir/mtdev2tuio.wrap"
+			mount --bind "$_hdir/mtdev2tuio.wrap" /usr/bin/mtdev2tuio.sh 2>/dev/null || :
+		fi
+	fi
+
+	# Run /etc/rc.local background scripts at nice +10 so S95+ startup tasks never starve LVGL UI.
+	if [ -s /etc/rc.local ] && [ ! -e "$_hdir/rc.local.orig" ]; then
+		: > "$_hdir/rc.local.orig"
+		if mount --bind /etc/rc.local "$_hdir/rc.local.orig" 2>/dev/null; then
+			cat > "$_hdir/rc.local.wrap" <<'EOF'
+#!/bin/sh
+if [ -x /bin/nice ]; then
+	exec /bin/nice -n 10 /bin/sh /tmp/.u60-stock-ui/rc.local.orig "$@"
+fi
+exec /bin/sh /tmp/.u60-stock-ui/rc.local.orig "$@"
+EOF
+			chmod 0755 "$_hdir/rc.local.wrap"
+			mount --bind "$_hdir/rc.local.wrap" /etc/rc.local 2>/dev/null || :
+		fi
+	fi
+
+	# If WebSSH DevUI (.patched + .autostart) is enabled and /usr/bin/zte_topsw_devui is a regular file,
+	# bind-mount .patched right at S03 (before S48 zte_topsw_devui starts) so:
+	#   1) S48 launches .patched on first paint (nice -5) with prompt backlight unblank for powerup0..58.png,
+	#   2) `mount` lists `/usr/bin/zte_topsw_devui` so WebSSH's `isDevuiMounted()` returns true,
+	#   3) WebSSH's S95+5s `/etc/init.d/zte_topsw_devui restart` consumes `.u60-skip-devui-boot-restart` as a no-op.
+	if [ -x /data/kano_plugins/devui/zte_topsw_devui.patched ] && \
+	   [ -f /data/kano_plugins/devui/.autostart ] && \
+	   [ ! -L /usr/bin/zte_topsw_devui ] && \
+	   [ -f /usr/bin/zte_topsw_devui ]; then
+		if ! mount | grep -q " on /usr/bin/zte_topsw_devui "; then
+			mount --bind /data/kano_plugins/devui/zte_topsw_devui.patched /usr/bin/zte_topsw_devui 2>/dev/null || :
+		fi
+		: > /tmp/.u60-skip-devui-boot-restart
+		if [ -f /etc/init.d/zte_topsw_devui ] && ! mount | grep -q " on /etc/init.d/zte_topsw_devui "; then
+			cat > "$_hdir/zte_topsw_devui.init" <<'EOF'
+#!/bin/sh /etc/rc.common
+
+USE_PROCD=1
+START=48
+STOP=99
+PROG=/usr/bin/zte_topsw_devui
+
+unblank_boot_anim() {
+	_bl="/sys/class/leds/led:lcd/brightness"
+	[ -w "$_bl" ] || return 0
+	_saw_zero=0
+	for _k in $(seq 1 150); do
+		if [ "$(tr -dc '0-9' < "$_bl" 2>/dev/null || :)" = "0" ]; then
+			_saw_zero=1
+			break
+		fi
+		sleep 0.1 2>/dev/null || sleep 1
+	done
+	[ "$_saw_zero" = "1" ] || return 0
+	sleep 0.8 2>/dev/null || sleep 1
+	if [ "$(tr -dc '0-9' < "$_bl" 2>/dev/null || :)" = "0" ] && \
+	   grep -qE "option[[:space:]]+mode_main_state[[:space:]]+'mode_power_on" /etc/config/zwrt_zte_mc_tmp 2>/dev/null; then
+		_raw="$(sed -n "s/^[[:space:]]*option[[:space:]]\+brightness[[:space:]]\+'\([0-9]*\)'.*/\1/p" /etc/config/zwrt_deviceui 2>/dev/null | head -n 1)"
+		_lvl="$(awk -v x="${_raw:-80}" 'BEGIN {
+			v = x + 0;
+			if (v <= 1) print 10;
+			else if (v <= 40) printf "%d\n", int(((v - 2) * 125) / 38) + 10;
+			else if (v <= 200) printf "%d\n", int(((v - 40) * 120) / 160) + 135;
+			else print 255;
+		}' 2>/dev/null || echo 80)"
+		echo "${_lvl:-80}" > "$_bl" 2>/dev/null || :
+	fi
+}
+
+start_service() {
+	(unblank_boot_anim) >/dev/null 2>&1 </dev/null &
+	procd_open_instance
+	procd_set_param nice -5
+	procd_set_param command "$PROG"
+	procd_set_param respawn
+	procd_close_instance
+}
+
+restart() {
+	if [ -f /tmp/.u60-skip-devui-boot-restart ]; then
+		rm -f /tmp/.u60-skip-devui-boot-restart 2>/dev/null || :
+		if pidof zte_topsw_devui >/dev/null 2>&1; then
+			return 0
+		fi
+	fi
+	trap '' TERM
+	stop "$@"
+	trap - TERM
+	start "$@"
+}
+
+reload_service() {
+	restart
+}
+EOF
+			chmod 0755 "$_hdir/zte_topsw_devui.init"
+			mount --bind "$_hdir/zte_topsw_devui.init" /etc/init.d/zte_topsw_devui 2>/dev/null || :
+		fi
+		return 0
+	fi
+
 	# Skip LD_PRELOAD overlay when /usr/bin/zte_topsw_devui is symlinked to zte_topsw_devui.patched
 	if [ -L /usr/bin/zte_topsw_devui ] || grep -qa "u60-bootctl" /usr/bin/zte_topsw_devui 2>/dev/null; then
 		return 0
@@ -180,8 +407,37 @@ START=48
 STOP=99
 PROG=/usr/bin/zte_topsw_devui
 
+unblank_boot_anim() {
+	_bl="/sys/class/leds/led:lcd/brightness"
+	[ -w "$_bl" ] || return 0
+	_saw_zero=0
+	for _k in $(seq 1 150); do
+		if [ "$(tr -dc '0-9' < "$_bl" 2>/dev/null || :)" = "0" ]; then
+			_saw_zero=1
+			break
+		fi
+		sleep 0.1 2>/dev/null || sleep 1
+	done
+	[ "$_saw_zero" = "1" ] || return 0
+	sleep 0.8 2>/dev/null || sleep 1
+	if [ "$(tr -dc '0-9' < "$_bl" 2>/dev/null || :)" = "0" ] && \
+	   grep -qE "option[[:space:]]+mode_main_state[[:space:]]+'mode_power_on" /etc/config/zwrt_zte_mc_tmp 2>/dev/null; then
+		_raw="$(sed -n "s/^[[:space:]]*option[[:space:]]\+brightness[[:space:]]\+'\([0-9]*\)'.*/\1/p" /etc/config/zwrt_deviceui 2>/dev/null | head -n 1)"
+		_lvl="$(awk -v x="${_raw:-80}" 'BEGIN {
+			v = x + 0;
+			if (v <= 1) print 10;
+			else if (v <= 40) printf "%d\n", int(((v - 2) * 125) / 38) + 10;
+			else if (v <= 200) printf "%d\n", int(((v - 40) * 120) / 160) + 135;
+			else print 255;
+		}' 2>/dev/null || echo 80)"
+		echo "${_lvl:-80}" > "$_bl" 2>/dev/null || :
+	fi
+}
+
 start_service() {
+	(unblank_boot_anim) >/dev/null 2>&1 </dev/null &
 	procd_open_instance
+	procd_set_param nice -5
 	if [ -s /data/openwrt-custom/bin/libu60_stock_hook.so ]; then
 		procd_set_param env LD_PRELOAD=/data/openwrt-custom/bin/libu60_stock_hook.so
 	fi
@@ -307,7 +563,7 @@ case "$mode" in
 		sync
 		echo "custom" > "$DECISION_FILE"
 		start_bootsplash
-		echo "[u60-boot] One-shot mode armed -> taking over boot with OpenWrt 25.12.6" > /dev/kmsg 2>/dev/null || :
+		echo "[u60-boot] One-shot mode armed -> taking over boot with OpenWrt 25.12.7" > /dev/kmsg 2>/dev/null || :
 		;;
 	persistent)
 		fails="$(cat "$STATE_DIR/boot_fail_count" 2>/dev/null || echo 0)"
@@ -351,7 +607,7 @@ case "$mode" in
 		sync
 		echo "custom" > "$DECISION_FILE"
 		start_bootsplash
-		echo "[u60-boot] Persistent mode (attempt $((fails + 1))) -> taking over boot with OpenWrt 25.12.6" > /dev/kmsg 2>/dev/null || :
+		echo "[u60-boot] Persistent mode (attempt $((fails + 1))) -> taking over boot with OpenWrt 25.12.7" > /dev/kmsg 2>/dev/null || :
 		;;
 	*)
 		echo "stock" > "$DECISION_FILE"

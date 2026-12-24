@@ -15,16 +15,22 @@
  */
 
 #include <linux/arm-smccc.h>
+#include <linux/clk.h>
 #include <linux/delay.h>
 #include <linux/gpio/consumer.h>
 #include <linux/gpio/driver.h>
 #include <linux/init.h>
+#include <linux/interconnect.h>
 #include <linux/jiffies.h>
 #include <linux/kernel.h>
 #include <linux/kobject.h>
 #include <linux/kstrtox.h>
+#include <linux/mod_devicetable.h>
+#include <linux/mutex.h>
+#include <linux/platform_device.h>
 #include <linux/reboot.h>
 #include <linux/suspend.h>
+#include <linux/syscore_ops.h>
 #include <linux/sysfs.h>
 #include <linux/timer.h>
 #include <linux/workqueue.h>
@@ -58,6 +64,13 @@ static int u60_reboot_bootloader;
 static int u60_reset_low_streak;
 static struct timer_list u60_wdt_timer;
 static struct kobject *u60_kobj;
+static DEFINE_MUTEX(u60_floor_lock);
+static struct clk *u60_floor_xo_ao;
+static struct clk *u60_floor_xo;
+static struct icc_path *u60_floor_icc;
+static bool u60_floor_xo_on;
+static bool u60_floor_icc_on;
+static unsigned int u60_floor_mask;
 
 /*
  * Populated at head.S primary_entry BEFORE start_kernel() / MMU enable:
@@ -240,6 +253,59 @@ static ssize_t prekernel_status_show(struct kobject *kobj, struct kobj_attribute
 static struct kobj_attribute prekernel_status_attr =
 	__ATTR(prekernel_status, 0444, prekernel_status_show, NULL);
 
+static int u60_apply_sleep_floor_locked(unsigned int mask)
+{
+	int ret = 0;
+
+	if ((mask & 1) && !u60_floor_xo_on && u60_floor_xo) {
+		ret = clk_prepare_enable(u60_floor_xo);
+		if (!ret)
+			u60_floor_xo_on = true;
+	} else if (!(mask & 1) && u60_floor_xo_on && u60_floor_xo) {
+		clk_disable_unprepare(u60_floor_xo);
+		u60_floor_xo_on = false;
+	}
+
+	if ((mask & 2) && !u60_floor_icc_on && u60_floor_icc) {
+		ret = icc_set_bw(u60_floor_icc, 0, kBps_to_icc(1));
+		if (!ret)
+			u60_floor_icc_on = true;
+	} else if (!(mask & 2) && u60_floor_icc_on && u60_floor_icc) {
+		icc_set_bw(u60_floor_icc, 0, 0);
+		u60_floor_icc_on = false;
+	}
+
+	u60_floor_mask = mask & 3;
+	return ret;
+}
+
+static ssize_t sleep_floor_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%u (xo_ao=%d xo=%d icc=%d)\n",
+			  READ_ONCE(u60_floor_mask),
+			  u60_floor_xo_ao ? 1 : 0,
+			  READ_ONCE(u60_floor_xo_on),
+			  READ_ONCE(u60_floor_icc_on));
+}
+
+static ssize_t sleep_floor_store(struct kobject *kobj, struct kobj_attribute *attr,
+				 const char *buf, size_t count)
+{
+	unsigned int val;
+	int ret;
+
+	if (kstrtouint(buf, 0, &val) || val > 3)
+		return -EINVAL;
+
+	mutex_lock(&u60_floor_lock);
+	ret = u60_apply_sleep_floor_locked(val);
+	mutex_unlock(&u60_floor_lock);
+	return ret ? ret : count;
+}
+
+static struct kobj_attribute sleep_floor_attr =
+	__ATTR(sleep_floor, 0644, sleep_floor_show, sleep_floor_store);
+
 static int __init u60_gunyah_failsafe_early(void)
 {
 	u60_boot_jiffies = jiffies;
@@ -285,6 +351,25 @@ static const struct platform_s2idle_ops u60_s2idle_ops = {
 	.restore_early = u60_s2idle_restore_early,
 };
 
+static int u60_syscore_suspend(void *data)
+{
+	return u60_s2idle_prepare_late();
+}
+
+static void u60_syscore_resume(void *data)
+{
+	u60_s2idle_restore_early();
+}
+
+static const struct syscore_ops u60_syscore_ops = {
+	.suspend = u60_syscore_suspend,
+	.resume = u60_syscore_resume,
+};
+
+static struct syscore u60_syscore = {
+	.ops = &u60_syscore_ops,
+};
+
 static int u60_wdt_pm_notify(struct notifier_block *nb,
 			     unsigned long mode, void *_unused)
 {
@@ -318,6 +403,31 @@ static struct notifier_block u60_wdt_pm_nb = {
 	.notifier_call = u60_wdt_pm_notify,
 };
 
+static ssize_t fast_shutdown_show(struct kobject *kobj, struct kobj_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "1\n");
+}
+
+static struct kobj_attribute fast_shutdown_attr =
+	__ATTR(fast_shutdown, 0444, fast_shutdown_show, NULL);
+
+static int u60_wdt_reboot_notify(struct notifier_block *nb,
+				 unsigned long action, void *data)
+{
+	struct arm_smccc_res res;
+
+	WRITE_ONCE(u60_in_suspend, 1);
+	timer_delete_sync(&u60_wdt_timer);
+	arm_smccc_1_1_smc(GH_VIRT_WDT_SET_TIME, 3500, 5000, &res);
+	arm_smccc_1_1_smc(GH_VIRT_WDT_PET, 0, 0, &res);
+	return NOTIFY_DONE;
+}
+
+static struct notifier_block u60_wdt_reboot_nb = {
+	.notifier_call = u60_wdt_reboot_notify,
+	.priority = -128,
+};
+
 static int __init u60_gunyah_failsafe_sysfs(void)
 {
 	u60_kobj = kobject_create_and_add("u60_failsafe", kernel_kobj);
@@ -326,9 +436,15 @@ static int __init u60_gunyah_failsafe_sysfs(void)
 			pr_warn("u60-failsafe: failed to create sysfs confirm file\n");
 		if (sysfs_create_file(u60_kobj, &prekernel_status_attr.attr))
 			pr_warn("u60-failsafe: failed to create sysfs prekernel_status file\n");
+		if (sysfs_create_file(u60_kobj, &sleep_floor_attr.attr))
+			pr_warn("u60-failsafe: failed to create sysfs sleep_floor file\n");
+		if (sysfs_create_file(u60_kobj, &fast_shutdown_attr.attr))
+			pr_warn("u60-failsafe: failed to create sysfs fast_shutdown file\n");
 	}
 	s2idle_set_ops(&u60_s2idle_ops);
+	register_syscore(&u60_syscore);
 	register_pm_notifier(&u60_wdt_pm_nb);
+	register_reboot_notifier(&u60_wdt_reboot_nb);
 	return 0;
 }
 core_initcall(u60_gunyah_failsafe_sysfs);
@@ -428,3 +544,51 @@ static int __init u60_boot_reset_key_rescue_init(void)
 	return 0;
 }
 late_initcall_sync(u60_boot_reset_key_rescue_init);
+
+static int u60_sleep_floor_probe(struct platform_device *pdev)
+{
+	struct device *dev = &pdev->dev;
+	struct icc_path *icc;
+	struct clk *xo_ao;
+	struct clk *xo;
+	int ret;
+
+	xo_ao = devm_clk_get_enabled(dev, "xo_ao");
+	if (IS_ERR(xo_ao))
+		return dev_err_probe(dev, PTR_ERR(xo_ao), "failed to enable xo_ao\n");
+
+	xo = devm_clk_get(dev, "xo");
+	if (IS_ERR(xo))
+		return dev_err_probe(dev, PTR_ERR(xo), "failed to get xo floor\n");
+
+	icc = devm_of_icc_get(dev, "llc-ret");
+	if (IS_ERR(icc))
+		return dev_err_probe(dev, PTR_ERR(icc), "failed to get llc-ret icc\n");
+
+	mutex_lock(&u60_floor_lock);
+	u60_floor_xo_ao = xo_ao;
+	u60_floor_xo = xo;
+	u60_floor_icc = icc;
+	ret = u60_apply_sleep_floor_locked(u60_floor_mask);
+	mutex_unlock(&u60_floor_lock);
+	if (ret)
+		return dev_err_probe(dev, ret, "failed to apply initial sleep floor\n");
+
+	dev_info(dev, "RPMH CXO_A active/wake vote armed (sleep_floor=0x%x)\n",
+		 u60_floor_mask);
+	return 0;
+}
+
+static const struct of_device_id u60_sleep_floor_of_match[] = {
+	{ .compatible = "qcom,sdx75-u60-sleep-floor" },
+	{ }
+};
+
+static struct platform_driver u60_sleep_floor_driver = {
+	.probe = u60_sleep_floor_probe,
+	.driver = {
+		.name = "u60-sleep-floor",
+		.of_match_table = u60_sleep_floor_of_match,
+	},
+};
+builtin_platform_driver(u60_sleep_floor_driver);

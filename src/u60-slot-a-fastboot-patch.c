@@ -27,12 +27,12 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-#ifdef __linux__
-#include <linux/fs.h>
+#if defined(__linux__) && !defined(BLKFLSBUF)
+#define BLKFLSBUF _IO(0x12, 97)
 #endif
 
-#define STUB_REL_BEFORE_PRIMARY 0x1000U
-#define MAX_BOOT_PART_BYTES     73400320ULL
+#define STUB_PAGE_BEFORE_INITEND 0x1000U
+#define MAX_BOOT_PART_BYTES      73400320ULL
 
 /* --- Pure C FIPS 180-4 SHA-256 --- */
 typedef struct {
@@ -335,6 +335,25 @@ static bool parse_boot_sizes(const uint8_t hdr[4096], size_t *out_pgsz, size_t *
     return true;
 }
 
+static bool read_boot_image_fd(int fd, uint8_t *img, size_t body_sz, size_t signed_sz) {
+    memset(img, 0, signed_sz);
+    if (lseek(fd, 0, SEEK_SET) < 0) return false;
+    size_t off = 0;
+    while (off < signed_sz) {
+        ssize_t n = read(fd, img + off, signed_sz - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return false;
+        }
+        if (n == 0) break;
+        off += (size_t)n;
+    }
+    if (off < body_sz + 256U) return false;
+    for (size_t i = body_sz + 256U; i < off; i++) {
+        if (img[i] != 0) return false;
+    }
+    return true;
+}
 static bool read_exact(int fd, uint8_t *buf, size_t len) {
     size_t off = 0;
     while (off < len) {
@@ -492,36 +511,98 @@ static uint8_t *load_gzip_backup(const char *gz_path, size_t *out_len) {
     return buf;
 }
 
+static inline int64_t decode_b_target(size_t pc_off, uint32_t insn) {
+    if ((insn & 0xfc000000U) != 0x14000000U) return -1;
+    int32_t simm26 = ((int32_t)(insn << 6)) >> 6;
+    return (int64_t)pc_off + ((int64_t)simm26 * 4LL);
+}
+
+static bool find_pe_inittext_end(const uint8_t *kimg, size_t ksz, size_t primary_off, size_t *out_end) {
+    uint32_t pe_off = get_le32(kimg + 0x3c);
+    if (pe_off < 0x40U || pe_off + 24U + 0x70U > 0x1000U) return false;
+    if (memcmp(kimg + pe_off, "PE\0\0", 4) != 0) return false;
+
+    uint16_t machine = (uint16_t)kimg[pe_off + 4] | ((uint16_t)kimg[pe_off + 5] << 8);
+    uint16_t nsec    = (uint16_t)kimg[pe_off + 6] | ((uint16_t)kimg[pe_off + 7] << 8);
+    uint16_t opt_sz  = (uint16_t)kimg[pe_off + 20] | ((uint16_t)kimg[pe_off + 21] << 8);
+    if (machine != 0xaa64U || nsec < 1U || opt_sz < 0x70U) return false;
+
+    size_t sec_tbl = (size_t)pe_off + 24U + (size_t)opt_sz;
+    if (sec_tbl + (size_t)nsec * 40U > 0x1000U) return false;
+
+    uint32_t vsz0 = get_le32(kimg + sec_tbl + 8);
+    uint32_t va0  = get_le32(kimg + sec_tbl + 12);
+    size_t inittext_end = (size_t)va0 + (size_t)vsz0;
+    if (inittext_end <= primary_off + 0x10000U || inittext_end > ksz) return false;
+    if ((inittext_end & 0xfffU) != 0) return false;
+
+    if (nsec >= 2U) {
+        uint32_t va1 = get_le32(kimg + sec_tbl + 40U + 12U);
+        if ((size_t)va1 != inittext_end) return false;
+    }
+    *out_end = inittext_end;
+    return true;
+}
+
 static int patch_slot_a_buffer(uint8_t *img, size_t body_sz, size_t pgsz, size_t ksz, bool *already) {
     *already = false;
     uint8_t *kimg = img + pgsz;
     if (memcmp(kimg + 56, "ARM\x64", 4) != 0) return -2;
 
     uint32_t code1 = get_le32(kimg + 4);
-    if ((code1 & 0xfc000000U) != 0x14000000U) return -3;
-    size_t target_off = 4U + (size_t)((code1 & 0x03ffffffU) << 2);
-
-    /* Check if Image+4 already jumps to our installed STUB_BODY */
-    if (target_off + sizeof(STUB_BODY) + 4 <= ksz &&
-        memcmp(kimg + target_off, STUB_BODY, sizeof(STUB_BODY)) == 0) {
-        *already = true;
-        return 0;
-    }
-
-    if (target_off <= STUB_REL_BEFORE_PRIMARY + 0x10000U || target_off > ksz) return -4;
-    size_t stub_off = target_off - STUB_REL_BEFORE_PRIMARY;
+    int64_t b_tgt = decode_b_target(4U, code1);
+    if (b_tgt <= 0 || (size_t)b_tgt >= ksz) return -3;
+    size_t target_off = (size_t)b_tgt;
     size_t stub_total = sizeof(STUB_BODY) + 4U;
 
+    /* Check if Image+4 already jumps to an installed STUB_BODY */
+    if (target_off + stub_total <= ksz &&
+        memcmp(kimg + target_off, STUB_BODY, sizeof(STUB_BODY)) == 0) {
+        uint32_t tail_b = get_le32(kimg + target_off + sizeof(STUB_BODY));
+        int64_t orig_pe = decode_b_target(target_off + sizeof(STUB_BODY), tail_b);
+        if (orig_pe <= 0 || (size_t)orig_pe >= ksz) return -3;
+
+        /*
+         * If an older patch placed STUB_BODY at primary_entry - 0x1000 on a kernel
+         * like B27 where swapper_pg_dir sits directly below primary_entry (< 0x7000
+         * zero bytes before target_off), self-heal by zeroing swapper_pg_dir back
+         * to pristine state and relocating STUB_BODY into PE Section[0] inittext tail!
+         */
+        bool legacy_at_pre_pe = ((size_t)orig_pe == target_off + 0x1000U);
+        bool legacy_safe = true;
+        if (legacy_at_pre_pe) {
+            if (target_off < 0x7000U) {
+                legacy_safe = false;
+            } else {
+                for (size_t z = target_off - 0x7000U; z < target_off; z++) {
+                    if (kimg[z] != 0) { legacy_safe = false; break; }
+                }
+            }
+        }
+        if (legacy_safe) {
+            *already = true;
+            return 0;
+        }
+        memset(kimg + target_off, 0, stub_total);
+        target_off = (size_t)orig_pe;
+    }
+
+    if (target_off <= 0x11000U || target_off > ksz) return -4;
+
     /*
-     * Guard against overlapping static kernel page tables before __init_begin:
-     * Stock 5.15 places 6 pages (0x6000 bytes: idmap_pg_dir[3], tramp_pg_dir[1],
-     * reserved_pg_dir[1], swapper_pg_dir[1]) of zero-initialized page tables
-     * immediately after page-aligned __end_rodata. Require at least 0x8000 bytes
-     * (32 KiB) of zero pages before primary_entry so stub_off (primary_entry - 0x1000)
-     * never touches swapper_pg_dir on kernels with zero rodata->init alignment padding.
+     * Place STUB_BODY in the SEGMENT_ALIGN padding at the end of PE Section[0]
+     * (__inittext_end - 0x1000, directly after non-zero .altinstructions).
+     * Unlike the gap before primary_entry (which holds 6 pages of zero-filled
+     * static page tables idmap_pg_dir..swapper_pg_dir and has 0 padding on B27),
+     * the tail of PE Section[0] contains zero NOLOAD/page-table symbols on B27,
+     * B28, and B31 (~32-36 KiB pure alignment zeros) and is freed after init.
      */
-    if (target_off < 0x8000U) return -5;
-    for (size_t zoff = target_off - 0x8000U; zoff < target_off; zoff++) {
+    size_t inittext_end = 0;
+    if (!find_pe_inittext_end(kimg, ksz, target_off, &inittext_end)) return -5;
+    if (inittext_end < STUB_PAGE_BEFORE_INITEND + 0x400U) return -5;
+    size_t stub_off = inittext_end - STUB_PAGE_BEFORE_INITEND;
+
+    for (size_t zoff = stub_off - 0x400U; zoff < inittext_end; zoff++) {
         if (kimg[zoff] != 0) return -5;
     }
     for (size_t off = stub_off; off < stub_total + stub_off; off += 8) {
@@ -533,8 +614,13 @@ static int patch_slot_a_buffer(uint8_t *img, size_t body_sz, size_t pgsz, size_t
         if (memmem(kimg, ksz, rel_pat, 16) != NULL) return -6;
     }
 
-    uint32_t branch_to_primary = 0x14000000U | (uint32_t)(((target_off - (stub_off + sizeof(STUB_BODY))) / 4U) & 0x03ffffffU);
-    uint32_t new_code1 = 0x14000000U | (uint32_t)(((stub_off - 4U) / 4U) & 0x03ffffffU);
+    int64_t fwd_words  = ((int64_t)stub_off - 4LL) / 4LL;
+    int64_t back_words = ((int64_t)target_off - (int64_t)(stub_off + sizeof(STUB_BODY))) / 4LL;
+    if (fwd_words < -(1LL << 25) || fwd_words >= (1LL << 25)) return -4;
+    if (back_words < -(1LL << 25) || back_words >= (1LL << 25)) return -4;
+
+    uint32_t branch_to_primary = 0x14000000U | ((uint32_t)back_words & 0x03ffffffU);
+    uint32_t new_code1         = 0x14000000U | ((uint32_t)fwd_words & 0x03ffffffU);
 
     put_le32(kimg + 4, new_code1);
     memcpy(kimg + stub_off, STUB_BODY, sizeof(STUB_BODY));
@@ -563,7 +649,7 @@ int main(int argc, char **argv) {
         if (!parse_boot_sizes(hdr, &pgsz, &ksz, &body_sz, &signed_sz)) { close(fd); return 4; }
         uint8_t *img = (uint8_t *)malloc(signed_sz);
         if (!img) { close(fd); return 5; }
-        if (lseek(fd, 0, SEEK_SET) < 0 || !read_exact(fd, img, signed_sz)) { free(img); close(fd); return 6; }
+        if (!read_boot_image_fd(fd, img, body_sz, signed_sz)) { free(img); close(fd); return 6; }
         close(fd);
         if (!rsa_verify_avble(img, body_sz, img + body_sz)) { free(img); return 7; }
         bool already = false;
@@ -594,7 +680,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         uint8_t *img = (uint8_t *)malloc(signed_sz);
-        if (!img || lseek(fd, 0, SEEK_SET) < 0 || !read_exact(fd, img, signed_sz)) {
+        if (!img || !read_boot_image_fd(fd, img, body_sz, signed_sz)) {
             free(img); close(fd);
             printf("{\"ok\":false,\"error\":\"read boot_a image failed\"}\n");
             return 1;
@@ -658,7 +744,7 @@ int main(int argc, char **argv) {
             return 1;
         }
         uint8_t *img = (uint8_t *)malloc(signed_sz);
-        if (!img || lseek(fd, 0, SEEK_SET) < 0 || !read_exact(fd, img, signed_sz)) {
+        if (!img || !read_boot_image_fd(fd, img, body_sz, signed_sz)) {
             free(img); close(fd);
             printf("{\"ok\":false,\"error\":\"read boot image failed\"}\n");
             return 1;

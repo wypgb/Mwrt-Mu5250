@@ -305,10 +305,19 @@ static struct mu5250_sy6998_dev *g_sy6998;
 
 void dwc3_qcom_u60_notify_vbus(bool vbus_sink);
 bool mu5250_usb_sink_vbus_present(void);
+bool mu5250_usb_powerbank_active(void);
 
 void __weak dwc3_qcom_u60_notify_vbus(bool vbus_sink)
 {
 }
+
+bool mu5250_usb_powerbank_active(void)
+{
+	struct mu5250_sy6998_dev *sy = READ_ONCE(g_sy6998);
+
+	return sy && READ_ONCE(sy->otg_powerbank_on);
+}
+EXPORT_SYMBOL_GPL(mu5250_usb_powerbank_active);
 
 bool mu5250_usb_sink_vbus_present(void)
 {

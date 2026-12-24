@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # ==============================================================================
-# Build Mainline Linux 7.3.9 + Mwrt 25.12.6 Boot Image for U60 Pro (MU5250)
+# Build Mainline Linux 7.3.9 + Mwrt 25.12.7 Boot Image for U60 Pro (MU5250)
 #
 # Usage (Ubuntu 22.04 / 24.04 with clang / lld / llvm):
 #   ./kernel-7.3.9/build_kernel_7_3_9.sh prod

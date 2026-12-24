@@ -207,6 +207,28 @@ static int open_qmi_service(const char *svc_lib, const char *svc_sym,
     }
 
     ctx->send = fn_send;
+    if (svc_sym && strcmp(svc_sym, "nas_get_service_object_internal_v01") == 0) {
+        bool is_int = false;
+        FILE *sf = fopen("/tmp/u60-state.json", "r");
+        if (sf) {
+            char sbuf[1024];
+            size_t sn = fread(sbuf, 1, sizeof(sbuf) - 1, sf);
+            fclose(sf);
+            sbuf[sn] = '\0';
+            if (strstr(sbuf, "\"current_sim\":\"internal\"") ||
+                strstr(sbuf, "\"current_sim\": \"internal\"") ||
+                strstr(sbuf, "\"sim_session\":\"internal\"") ||
+                strstr(sbuf, "\"sim_session\": \"internal\"")) {
+                is_int = true;
+            }
+        }
+        if (is_int) {
+            uint32_t subs_secondary = 1; /* NAS_SECONDARY_SUBSCRIPTION_V01 */
+            uint8_t bresp[16] = {0};
+            (void)fn_send(ctx->client, 0x0045, &subs_secondary, sizeof(subs_secondary),
+                          bresp, sizeof(bresp), 1500);
+        }
+    }
     return 0;
 fail:
     close_qmi_service(ctx);

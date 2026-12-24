@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 /*
  * u60-smtp-send.c - Lightweight Native SMTP / SMTPS (465) / STARTTLS (587) Mail Sender
- *                   for U60 Pro (OpenWrt 25.12.6)
+ *                   for U60 Pro (OpenWrt 25.12.7)
  *
  * Dynamically loads OpenSSL 3 (libssl.so.3 + libcrypto.so.3) at runtime so zero extra
  * packages or Python SSL modules are required on the device.

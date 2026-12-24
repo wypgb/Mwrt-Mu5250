@@ -8,7 +8,7 @@
 	http.prepare_content('text/html; charset=UTF-8');
 
 	const board = ubus.call('system', 'board') ?? {};
-	const raw_ver = striptags(board?.release?.version ?? '25.12.6');
+	const raw_ver = striptags(board?.release?.version ?? '25.12.7');
 	const raw_kernel = striptags(board?.kernel ?? '');
 	const short_kernel = match(raw_kernel, /^[0-9]+\.[0-9]+(\.[0-9]+)?/)?.[0] ?? 'MU5250';
 

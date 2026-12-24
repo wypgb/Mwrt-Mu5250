@@ -1,5 +1,5 @@
 /*
- * state.c - Non-blocking OpenWrt 25.12.6 Native Telemetry & Action Controller
+ * state.c - Non-blocking OpenWrt 25.12.7 Native Telemetry & Action Controller
  * SPDX-License-Identifier: GPL-3.0-or-later
  */
 #include "state.h"
@@ -431,7 +431,7 @@ static void parse_wifi_radio(const char *radios_js, const char *key, u60_state_t
     json_get(rbuf, "key",  s->wf_key[idx],  sizeof(s->wf_key[idx]));
     json_get(rbuf, "encryption", s->wf_enc[idx], sizeof(s->wf_enc[idx]));
     int live_ch = (int)json_get_int(rbuf, "channel", idx == 0 ? 11 : (idx == 1 ? 36 : 37));
-    int live_txp  = (int)json_get_int(rbuf, "txpower", 20);
+    int live_txp  = (int)json_get_int(rbuf, "txpower", 30);
     if (ms_before(now_ms, s->wf_cfg_pend_until) && s->wf_pend_txp > 0) {
         if ((now_ms - s->wf_cfg_cmd_ms) >= 3200 && live_txp == s->wf_pend_txp) {
             s->wf_pend_txp = 0;
@@ -2062,8 +2062,8 @@ void state_act_wifi_master(u60_state_t *s, int enable, uint32_t now_ms)
 
 void state_act_wifi_txpower(u60_state_t *s, int dbm, uint32_t now_ms)
 {
-    if (dbm < 10) dbm = 10;
-    if (dbm > 25) dbm = 25;
+    if (dbm < 8) dbm = 8;
+    if (dbm > 30) dbm = 30;
     s->wf_txp[0] = s->wf_txp[1] = s->wf_txp[2] = dbm;
     s->wf_pend_txp = dbm;
     s->wf_pend_cc[0] = '\0';
@@ -2769,9 +2769,9 @@ void state_load_demo(u60_state_t *s)
 
     snprintf(s->wifi_country, sizeof(s->wifi_country), "US");
     s->hw_6g_unlocked = 1;
-    s->wf_en[0] = 1; s->wf_up[0] = 1; s->wf_ch[0] = 6;   s->wf_bw[0] = 40;  s->wf_txp[0] = 22;
-    s->wf_en[1] = 1; s->wf_up[1] = 1; s->wf_ch[1] = 149; s->wf_bw[1] = 160; s->wf_txp[1] = 22;
-    s->wf_en[2] = 0; s->wf_up[2] = 0; s->wf_ch[2] = 37;  s->wf_bw[2] = 320; s->wf_txp[2] = 22;
+    s->wf_en[0] = 1; s->wf_up[0] = 1; s->wf_ch[0] = 6;   s->wf_bw[0] = 40;  s->wf_txp[0] = 30;
+    s->wf_en[1] = 1; s->wf_up[1] = 1; s->wf_ch[1] = 149; s->wf_bw[1] = 160; s->wf_txp[1] = 30;
+    s->wf_en[2] = 0; s->wf_up[2] = 0; s->wf_ch[2] = 37;  s->wf_bw[2] = 320; s->wf_txp[2] = 30;
     for (int i = 0; i < 3; i++) {
         snprintf(s->wf_ssid[i], sizeof(s->wf_ssid[i]), "Mwrt_U60Pro");
         snprintf(s->wf_key[i], sizeof(s->wf_key[i]), "12345678");

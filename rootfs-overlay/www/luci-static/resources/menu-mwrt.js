@@ -775,7 +775,7 @@ return baseclass.extend({
 				['蜂窝 IPv4', w.ipv4 || '—'],
 				['蜂窝 IPv6', w.ipv6 || '—'],
 				['硬件温度传感器', temps],
-				['内核与系统版本', 'Linux ' + (document.body.dataset.mwrtKernel || '7.3.9') + ' · mwrt ' + (document.body.dataset.mwrtVersion || '25.12.6')]
+				['内核与系统版本', 'Linux ' + (document.body.dataset.mwrtKernel || '7.3.9') + ' · mwrt ' + (document.body.dataset.mwrtVersion || '25.12.7')]
 			];
 
 			var closeBtn = E('button', { 'type': 'button', 'class': 'mwrt-dialog-close', 'aria-label': '关闭' }, [ svgEl('close') ]);

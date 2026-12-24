@@ -226,6 +226,39 @@ function get_phy() {
 	return (entries && length(entries) > 0) ? entries[0] : 'phy0';
 }
 
+const WIFI_PCI_BDF = '0000:01:00.0';
+const WIFI_PCI_DEV = `/sys/bus/pci/devices/${WIFI_PCI_BDF}`;
+const WIFI_PCI_DRV = '/sys/bus/pci/drivers/ath12k_wifi7_pci';
+
+function is_wifi_pci_bound() {
+	return fs.access(`${WIFI_PCI_DRV}/${WIFI_PCI_BDF}`);
+}
+
+function ensure_wifi_pci_bound() {
+	if (fs.access('/sys/module/wlan') || !fs.access(WIFI_PCI_DEV) || is_wifi_pci_bound())
+		return false;
+	fs.writefile(`${WIFI_PCI_DRV}/bind`, `${WIFI_PCI_BDF}\n`);
+	for (let i = 0; i < 40; i++) {
+		let entries = fs.lsdir('/sys/class/ieee80211');
+		if (entries && length(entries) > 0 && fs.access('/sys/class/net/wlan0'))
+			return true;
+		sleep(100);
+	}
+	return is_wifi_pci_bound();
+}
+
+function unbind_wifi_pci() {
+	if (fs.access('/sys/module/wlan') || !is_wifi_pci_bound())
+		return false;
+	fs.writefile(`${WIFI_PCI_DRV}/unbind`, `${WIFI_PCI_BDF}\n`);
+	for (let i = 0; i < 25; i++) {
+		if (!is_wifi_pci_bound())
+			break;
+		sleep(100);
+	}
+	return !is_wifi_pci_bound();
+}
+
 function compute_6g_seg0(ch, htmode) {
 	ch = int(ch) || 37;
 	if (htmode == 'EHT320') {
@@ -395,7 +428,7 @@ function migrate_txpower_once(ctx) {
 			continue;
 		let raw = ctx.get('u60_wifi', sec, 'txpower');
 		let cur = (raw != null && raw != '') ? int(raw, 10) : 0;
-		if ((!already && cur <= 23) || cur == 14) {
+		if (!already && cur <= 23) {
 			ctx.set('u60_wifi', sec, 'txpower', '30');
 			changed = true;
 		}
@@ -970,6 +1003,7 @@ function is_netdev_up(ifn) {
 }
 
 function run_wifi_scan(want_survey) {
+	let temp_bound = ensure_wifi_pci_bound();
 	let scan_raw = '';
 	let survey_raws = [];
 	for (let ifn in ['wlan2', 'wlan0']) {
@@ -996,6 +1030,13 @@ function run_wifi_scan(want_survey) {
 		} catch (e) {}
 		sh_rc('ip link set dev wlan0 down; iw dev wlan0 set type __ap');
 		if (had_br) sh_rc('ip link set dev wlan0 master br-lan');
+	}
+	if (temp_bound) {
+		let cfg = load_cfg();
+		let any_on = !cfg.idle_sleeping &&
+		             (cfg.radios['2g'].enabled || cfg.radios['5g'].enabled || cfg.radios['6g'].enabled || cfg.repeater.enabled);
+		if (!any_on)
+			unbind_wifi_pci();
 	}
 	return { scan_raw, survey_raws };
 }
@@ -1541,8 +1582,10 @@ function get_live_status(opts) {
 	scache._dirty = false;
 
 	let cfg = load_cfg();
-	let iw_dev = sh('iw dev');
-	let reg_out = sh('iw reg get');
+	let phy_entries = fs.lsdir('/sys/class/ieee80211');
+	let has_phy = !!(phy_entries && length(phy_entries) > 0);
+	let iw_dev = has_phy ? sh('iw dev') : '';
+	let reg_out = has_phy ? sh('iw reg get') : '';
 	let live_ifaces = {};
 	let cur_if = null;
 	let cur_key = null;
@@ -1964,9 +2007,11 @@ function get_live_status(opts) {
 		fs.unlink(USB_PEER_CACHE);
 	}
 
-	let phy = get_phy();
+	let phy = has_phy ? phy_entries[0] : (scache.phy_name || 'phy0');
 	let hw_6g_unlocked = false;
-	if (scache.phy_name == phy && scache.hw_6g != null) {
+	if (!has_phy) {
+		hw_6g_unlocked = (scache.hw_6g != null) ? !!scache.hw_6g : !fs.access('/sys/module/wlan');
+	} else if (scache.phy_name == phy && scache.hw_6g != null) {
 		hw_6g_unlocked = !!scache.hw_6g;
 	} else {
 		let phy_info = sh(`iw phy ${phy} info | grep -E "Band 4:|320MHz"`);
@@ -2079,25 +2124,30 @@ function apply_wifi() {
 	invalidate_wifi_status_cache(true);
 	fs.unlink(IDLE_SLEEP_FILE);
 	fs.writefile(IDLE_SINCE_FILE, '' + mono_uptime_sec());
-	let phy = get_phy();
-	if (fs.access('/sys/class/net/wlan0') && !fs.access('/sys/class/net/wlan2')) {
-		sh_rc(`iw phy ${phy} interface add wlan2 type __ap`);
-	}
 	let res = generate_runtime_configs();
 	sync_wan_firewall(res.repeater_active);
-	// Switch WCN7851 self-managed phy#0 regulatory domain BEFORE stopping hostapd (fast <250ms path),
-	// and verify/re-apply via SIOCDEVPRIVATE+1 fallback if hostapd was already stopped.
-	sync_phy_country(res.cfg.country_code);
-	sh_rc('/etc/init.d/u60-wifi stop');
-	sleep(3000); // Wait for cnss PCIe RC0 power-down (~2.4s) before re-opening vdevs
-	sync_phy_country(res.cfg.country_code);
-	sh_rc('/etc/init.d/u60-wifi start');
-
-	// Wait up to 9s for expected interfaces to reach AP / STA mode
 	let expected = (res.slot0 ? 1 : 0) + (res.slot2 ? 1 : 0);
-	if (expected > 0 || res.repeater_active) {
+
+	if (expected == 0 && !res.repeater_active) {
+		sh_rc('/etc/init.d/u60-wifi stop');
+		unbind_wifi_pci();
+	} else {
+		let freshly_bound = ensure_wifi_pci_bound();
+		let phy = get_phy();
+		if (fs.access('/sys/class/net/wlan0') && !fs.access('/sys/class/net/wlan2')) {
+			sh_rc(`iw phy ${phy} interface add wlan2 type __ap`);
+		}
+		sync_phy_country(res.cfg.country_code);
+		if (!freshly_bound) {
+			sh_rc('/etc/init.d/u60-wifi stop');
+			sleep(fs.access('/sys/module/wlan') ? 3000 : 600);
+			sync_phy_country(res.cfg.country_code);
+		}
+		sh_rc('/etc/init.d/u60-wifi start');
 		resume_ext_if_paused();
 	}
+
+	// Wait up to 9s for expected interfaces to reach AP / STA mode
 	let ok = (expected == 0 && !res.repeater_active);
 	for (let i = 0; i < 9 && !ok; i++) {
 		sleep(1000);
@@ -2467,7 +2517,9 @@ if (cmd == 'status') {
 
 	print(sprintf('%J\n', is_bg ? schedule_apply_bg(false) : (has_lock ? apply_wifi() : run_locked_self('apply'))));
 } else if (cmd == 'prepare') {
-	print(sprintf('%J\n', generate_runtime_configs()));
+	let res = generate_runtime_configs();
+	sync_wan_firewall(res.repeater_active);
+	print(sprintf('%J\n', res));
 } else if (cmd == 'gen-qr') {
 	print(sprintf('%J\n', write_wifi_qr(load_cfg())));
 } else if (cmd == 'nfc-status') {
@@ -2519,8 +2571,10 @@ if (cmd == 'status') {
 		if (res.repeater_active) {
 			sleep(2000);
 			sh_rc('/etc/init.d/u60-wifi start');
-		} else if (length(st.clients || []) == 0) {
-			pause_ext_if_idle();
+		} else {
+			unbind_wifi_pci();
+			if (length(st.clients || []) == 0)
+				pause_ext_if_idle();
 		}
 		invalidate_wifi_status_cache(true);
 		fs.writefile('/tmp/.u60-force-slow', '1');

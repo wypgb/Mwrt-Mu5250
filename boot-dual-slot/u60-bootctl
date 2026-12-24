@@ -1,7 +1,7 @@
 #!/bin/sh
 # A/B Dual-Slot Boot Controller for U60 Pro (MU5250)
 #   Slot A (0 / _a) = Pure Stock OS (Linux 5.15)
-#   Slot B (1 / _b) = Mwrt (Mainline Linux 7.3.9 + OpenWrt 25.12.6)
+#   Slot B (1 / _b) = Mwrt (Mainline Linux 7.3.9 + OpenWrt 25.12.7)
 set -eu
 
 CUSTOM_BASE="/data/openwrt-custom"
@@ -63,7 +63,7 @@ get_rci_summary() {
 show_status() {
 	active="stock-b31"
 	if [ / -ef "$CUSTOM_BASE/current" ] || [ ! / -ef /proc/1/root ] || [ "${container:-}" = "u60" ] || { [ -f /tmp/.u60-custom-procd.pid ] && kill -0 "$(cat /tmp/.u60-custom-procd.pid 2>/dev/null)" 2>/dev/null; } || { [ -f /etc/openwrt_release ] && grep -q "25\.12" /etc/openwrt_release 2>/dev/null; }; then
-		active="mwrt-25.12.6"
+		active="mwrt-25.12.7"
 	fi
 	bslot="$(abctl_run --boot_slot 2>/dev/null | tr -d ' \t\r\n' || :)"
 	[ -n "$bslot" ] || bslot="unknown"
@@ -137,7 +137,29 @@ write_stock_percent_file() {
 	fi
 }
 
+get_stock_tz_offset_sec() {
+	if [ -f /etc/config/zwrt_zte_sntp ] && [ "$(tr -d ' \t\r\n' < /etc/TZ 2>/dev/null || :)" = "UTC" ]; then
+		_tfu="$(sed -n "s/^[[:space:]]*option[[:space:]]\+time_from_utc[[:space:]]\+'\([^']*\)'.*/\1/p" /etc/config/zwrt_zte_sntp 2>/dev/null | head -n 1)"
+		if [ -z "$_tfu" ]; then
+			_tfu="$(sed -n "s/^[[:space:]]*option[[:space:]]\+timezone[[:space:]]\+'\([^']*\)'.*/\1/p" /etc/config/zwrt_zte_sntp 2>/dev/null | head -n 1)"
+		fi
+		awk -v v="${_tfu:-8}" 'BEGIN { x = (v + 0) * 3600; printf "%d\n", int(x + (x >= 0 ? 0.5 : -0.5)) }' 2>/dev/null || echo 28800
+	else
+		echo 0
+	fi
+}
+
+save_utc_epoch() {
+	_now="$(date +%s 2>/dev/null || echo 0)"
+	_tz_off="$(get_stock_tz_offset_sec)"
+	_utc=$((_now - _tz_off))
+	if [ "$_utc" -gt 1767225600 ] 2>/dev/null; then
+		echo "$_utc" > "$STATE_DIR/last_utc_epoch" 2>/dev/null || :
+	fi
+}
+
 sync_battery_for_mwrt() {
+	save_utc_epoch
 	_real=""
 	for _src in \
 		/sys/class/power/zte_power/battery_zte/real_capacity_mbb \
@@ -162,6 +184,7 @@ sync_battery_for_mwrt() {
 }
 
 sync_battery_for_stock() {
+	save_utc_epoch
 	_real=""
 	for _src in \
 		/sys/class/power_supply/battery/capacity \
@@ -186,6 +209,21 @@ sync_battery_for_stock() {
 	# Restore full FCC on PMIC before rebooting into Stock Slot A
 	[ -w /sys/class/qcom-battery/restrict_chg ] && echo 0 > /sys/class/qcom-battery/restrict_chg 2>/dev/null || :
 	[ -w /sys/class/qcom-battery/restrict_cur ] && echo 1000000 > /sys/class/qcom-battery/restrict_cur 2>/dev/null || :
+	# Pre-trim oversized /data/logfs/key.log before booting Stock Slot A so 1s QCI polling starts fast
+	for _klog in /data/logfs/key.log /proc/1/root/data/logfs/key.log; do
+		[ -f "$_klog" ] || continue
+		_ksz="$(wc -c < "$_klog" 2>/dev/null | tr -dc '0-9' || echo 0)"
+		if [ "${_ksz:-0}" -gt 131072 ] 2>/dev/null; then
+			_ktrim="/tmp/.u60-keylog.trim.$$"
+			{
+				grep -hEi 'qci|5qi' "$_klog" 2>/dev/null | tail -n 3 || :
+				grep -hE 'dnn=.*session_ambr' "$_klog" 2>/dev/null | tail -n 3 || :
+				tail -n 300 "$_klog" 2>/dev/null || :
+			} > "$_ktrim" 2>/dev/null && [ -s "$_ktrim" ] && cat "$_ktrim" > "$_klog" 2>/dev/null || :
+			rm -f "$_ktrim" 2>/dev/null || :
+		fi
+		break
+	done
 }
 
 switch_to_slot_b_mwrt() {
@@ -210,7 +248,7 @@ switch_to_slot_b_mwrt() {
 		return 0
 	fi
 	sync
-	echo "Activated Slot B (_b = Mwrt 7.3.9 + OpenWrt 25.12.6) for next boot."
+	echo "Activated Slot B (_b = Mwrt 7.3.9 + OpenWrt 25.12.7) for next boot."
 	show_status
 }
 
@@ -218,34 +256,11 @@ switch_to_slot_a_stock() {
 	echo "0" > "$FAIL_FILE"
 	echo "stock" > "$MODE_FILE"
 	rm -f "$STATE_DIR/poweroff_charger_once"
+	: > "$STATE_DIR/.restore-stock-modem"
 	sync_battery_for_stock
-	# Restore Thin_UI=1 / MBB IMS EFS config & clear cell locks so Stock B31 registers 5G cleanly on Slot A boot
-	printf '\002' > /tmp/.u60-lt02.bin
-	for _qd in /usr/libexec/u60-qmi-diag "$CUSTOM_BASE/current/usr/libexec/u60-qmi-diag"; do
-		if [ -x "$_qd" ]; then
-			if [ -x /lib/ld-musl-aarch64.so.1 ] && [ / -ef /proc/1/root ]; then
-				_run_qd="/lib/ld-musl-aarch64.so.1 --library-path /usr/lib:/lib $_qd"
-			else
-				_run_qd="$_qd"
-			fi
-			$_run_qd unlock-nr >/dev/null 2>&1 || :
-			$_run_qd unlock-lte >/dev/null 2>&1 || :
-			$_run_qd efs-rm /nv/item_files/modem/nr5g/RRC/pref_freq_list >/dev/null 2>&1 || :
-			$_run_qd efs-put /nv/item_files/modem/nr5g/RRC/lock_type /tmp/.u60-lt02.bin >/dev/null 2>&1 || :
-			if [ -s "$STATE_DIR/efs-backup/irat_search_timer.orig" ]; then
-				$_run_qd efs-put /nv/item_files/modem/nas/irat_search_timer "$STATE_DIR/efs-backup/irat_search_timer.orig" >/dev/null 2>&1 || :
-			fi
-			$_run_qd set-voice-nv 0 >/dev/null 2>&1 || :
-			break
-		fi
-	done
-	rm -f /tmp/.u60-lt02.bin
-	if [ -x /usr/sbin/u60-nas-ctl ]; then
-		/usr/sbin/u60-nas-ctl reset-all >/dev/null 2>&1 || :
-	elif [ -x "$CUSTOM_BASE/current/usr/sbin/u60-nas-ctl" ] && [ -x "$CUSTOM_BASE/current/lib/ld-musl-aarch64.so.1" ]; then
-		"$CUSTOM_BASE/current/lib/ld-musl-aarch64.so.1" --library-path "$CUSTOM_BASE/current/usr/lib:$CUSTOM_BASE/current/lib" \
-			"$CUSTOM_BASE/current/usr/sbin/u60-nas-ctl" reset-all >/dev/null 2>&1 || :
-	fi
+	# Note: Thin_UI=1 / MBB IMS EFS config (set-voice-nv 0) & cell/band lock cleanup are applied
+	# asynchronously on Stock Slot A boot by decide-boot.sh once remoteproc0 is running, avoiding
+	# 40-90s of synchronous QRTR/DCI timeouts before reboot!
 	# Ensure underlying Stock /etc/misc/wifi/WCNSS_qcom_cfg.ini has factory gIPAConfig=0x46d across A/B slots
 	if [ -s "$STATE_DIR/WCNSS_qcom_cfg.ini.stock" ]; then
 		for _wini in \
@@ -267,6 +282,10 @@ switch_to_slot_a_stock() {
 	if [ "${NEXT_SLOT_NUM:-1}" != "0" ]; then
 		echo "Error: recoveryinfo verification failed after --set_active 0 (next_slot=$NEXT_SLOT_NUM)!" >&2
 		exit 1
+	fi
+	if [ "$quiet" = "1" ]; then
+		(sync >/dev/null 2>&1 &)
+		return 0
 	fi
 	sync
 	echo "Activated Slot A (_a = Pure Stock B31) for next boot."
@@ -319,7 +338,7 @@ case "$cmd" in
 		;;
 	uninstall-hook)
 		echo "stock" > "$MODE_FILE"
-		umount /etc/init.d/zte_topsw_devui /usr/ui/startdui.sh 2>/dev/null || :
+		umount /usr/bin/zte_topsw_devui /etc/init.d/zte_topsw_devui /usr/ui/startdui.sh /usr/bin/mtdev2tuio.sh /etc/rc.local 2>/dev/null || :
 		if [ -f /etc/rc.common.stock ]; then
 			cp -pf /etc/rc.common.stock /etc/rc.common
 			sync

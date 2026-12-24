@@ -1,6 +1,6 @@
 #!/bin/sh
 # ==============================================================================
-# U60 Pro (MU5250) · Mwrt 7.3.9 (Mainline Linux 7.3.9 + OpenWrt 25.12.6)
+# U60 Pro (MU5250) · Mwrt 7.3.9 (Mainline Linux 7.3.9 + OpenWrt 25.12.7)
 # 原厂系统一键双槽刷机 / 保配置升级 / 无损还原脚本
 #
 # 双槽位防砖架构：
@@ -306,7 +306,7 @@ done
 [ -x "${HOST_ROOT}/sbin/abctl" ] || die "缺少高通 A/B 槽位控制程序 ${HOST_ROOT}/sbin/abctl"
 [ -x "$STOCK_LOADER" ] || die "缺少原厂运行库加载器 $STOCK_LOADER"
 
-# 校验 A 槽 system_a 完整性与原厂固件版本（仅允许 V1.0.0B31 底包刷入，非 B31 直接中止）
+# 校验 A 槽 system_a 完整性与原厂固件版本（推荐 V1.0.0B31 底包，非 B31 底包需明确确认风险后继续）
 _sysa_ver=""
 _sysa_chk="/tmp/.mwrt-sysa-$$"
 mkdir -p "$_sysa_chk"
@@ -341,27 +341,37 @@ else
 fi
 
 STOCK_FW_VER="${_zov_ver:-${_sysa_ver:-$_live_ver}}"
+_non_b31=0
 case "$STOCK_FW_VER" in
 	*B31) ;;
-	*)
-		die "检测到 A 槽原厂固件版本为 [${STOCK_FW_VER:-未知}]（非 B31）！Mwrt 7.3.9 双槽主线固件仅在 V1.0.0B31 原厂底包实测通过，为避免变砖已中止安装。请先在原厂系统中升级至 B31 固件；若仅想无刷写尝鲜体验，建议使用单用户态项目: https://github.com/Jack-bin183/openwrt-Mu5250"
-		;;
+	*) _non_b31=1 ;;
 esac
 if [ -n "$_sysa_ver" ]; then
 	case "$_sysa_ver" in
 		*B31) ;;
-		*)
-			die "检测到 A 槽底层 system_a 分区版本为 [$_sysa_ver]（非 B31）！为避免引导不兼容变砖已中止安装。请确保 A 槽为完整 B31 原厂系统，或使用免刷分区方案: https://github.com/Jack-bin183/openwrt-Mu5250"
-			;;
+		*) _non_b31=1 ;;
 	esac
 fi
 if [ "$IN_MWRT" = "0" ] && [ -n "$_live_ver" ]; then
 	case "$_live_ver" in
 		*B31) ;;
-		*)
-			die "当前正在运行的原厂系统版本为 [$_live_ver]（非 B31）！请先在原厂系统升级至 B31 并确保当前处于 A 槽 B31 系统后再安装。"
-			;;
+		*) _non_b31=1 ;;
 	esac
+fi
+if [ "$_non_b31" = "1" ]; then
+	warn "检测到当前原厂底包版本为 [${STOCK_FW_VER:-${_live_ver:-未知}}]（非推荐的 V1.0.0B31）！"
+	warn "本项目主力实测基于 V1.0.0B31（虽已加入 B27/B28 兼容适配，但非 B31 底包仍存在更高兼容或变砖风险）。"
+	warn "建议优先升级至 B31 后再刷入；普通尝鲜用户推荐使用免刷分区方案: https://github.com/Jack-bin183/openwrt-Mu5250"
+	if [ "$ASSUME_YES" = "0" ]; then
+		if [ -r /dev/tty ] && [ -w /dev/tty ]; then
+			printf '\n\033[1;33m[风险确认]\033[0m 输入 \033[1;31mYES\033[0m 回车以自行承担风险继续在非 B31 底包上刷入（其他输入中止）: ' > /dev/tty
+			_ack_b31=""
+			read -r _ack_b31 < /dev/tty 2>/dev/null || _ack_b31=""
+			[ "$_ack_b31" = "YES" ] || die "已取消刷入。建议升级至 V1.0.0B31 原厂底包后再试。"
+		else
+			die "非交互环境下检测到非 B31 底包 [${STOCK_FW_VER:-未知}]；如确认自行承担风险，请显式传入 -y / --yes 参数。"
+		fi
+	fi
 fi
 
 VOICE_CAPABLE=1
@@ -558,7 +568,7 @@ esac
 # ==============================================================================
 # [5/6] 同步本机出厂 Wi-Fi / MAC 参数、设置 mwrt.me 本地解析与管理员密码
 # ==============================================================================
-info "[5/6] 正在配置 Mwrt 25.12.6 根文件系统与本机出厂参数..."
+info "[5/6] 正在配置 Mwrt 25.12.7 根文件系统与本机出厂参数..."
 NEW_ROOT="$STAGE_DIR/rootfs"
 # 写入版本标识，供 u60-update 在线更新与本机自检读取
 printf '%s\n' "$PKG_VERSION" > "$NEW_ROOT/etc/mwrt-version"
@@ -572,6 +582,7 @@ MAC_2G="$(stock_uci_get wireless.main_2g.macaddr | tr 'A-F' 'a-f')"
 SSID_SHOW="Mwrt_U60Pro"
 if [ "$IS_UPGRADE" = "1" ]; then
 	OLD_ROOT="$CUSTOM_BASE/current"
+	OV_OLD_UPPER="$CUSTOM_BASE/overlay-rw/upper"
 	for _keep in \
 		etc/config/u60_wifi \
 		etc/config/network \
@@ -583,7 +594,10 @@ if [ "$IS_UPGRADE" = "1" ]; then
 		etc/crontabs/root \
 		etc/shadow \
 		etc/sysupgrade.conf; do
-		if [ -f "$OLD_ROOT/$_keep" ]; then
+		if [ -f "$OV_OLD_UPPER/$_keep" ]; then
+			mkdir -p "$(dirname "$NEW_ROOT/$_keep")"
+			cp -pf "$OV_OLD_UPPER/$_keep" "$NEW_ROOT/$_keep"
+		elif [ -f "$OLD_ROOT/$_keep" ]; then
 			mkdir -p "$(dirname "$NEW_ROOT/$_keep")"
 			cp -pf "$OLD_ROOT/$_keep" "$NEW_ROOT/$_keep"
 		fi
@@ -591,6 +605,14 @@ if [ "$IS_UPGRADE" = "1" ]; then
 	if [ -d "$OLD_ROOT/etc/dropbear" ]; then
 		mkdir -p "$NEW_ROOT/etc/dropbear"
 		cp -pf "$OLD_ROOT/etc/dropbear/"* "$NEW_ROOT/etc/dropbear/" 2>/dev/null || :
+	fi
+	if [ -d "$OV_OLD_UPPER/etc/dropbear" ]; then
+		mkdir -p "$NEW_ROOT/etc/dropbear"
+		cp -pf "$OV_OLD_UPPER/etc/dropbear/"* "$NEW_ROOT/etc/dropbear/" 2>/dev/null || :
+	fi
+	if [ -d "$OV_OLD_UPPER/etc/tailscale" ]; then
+		mkdir -p "$NEW_ROOT/etc/tailscale"
+		cp -af "$OV_OLD_UPPER/etc/tailscale/." "$NEW_ROOT/etc/tailscale/" 2>/dev/null || :
 	fi
 	SSID_SHOW="$(chroot "$NEW_ROOT" /sbin/uci -q get u60_wifi.radio_5g.ssid 2>/dev/null || echo 已保留原有配置)"
 	ok "已无损继承现有配置、密码与 SSH 主机密钥。"
@@ -699,7 +721,11 @@ if [ -n "$_prev_rootfs" ] && [ -x "$_prev_rootfs/sbin/procd" ]; then
 else
 	rm -f "$STATE_DIR/rollback_on_fail"
 fi
-rm -rf "$STAGE_DIR"
+rm -rf "${VER_DIR}.old" "$STAGE_DIR"
+if [ "$RESET_CONFIG" = "1" ] && [ "$IN_MWRT" = "0" ]; then
+	rm -rf "$CUSTOM_BASE/overlay-rw"
+	rm -f "$STATE_DIR/overlay_base_target"
+fi
 if [ "$IN_MWRT" = "0" ]; then
 	rm -rf "$CUSTOM_BASE/mainline-overlay"
 	mkdir -p "$CUSTOM_BASE/mainline-overlay"

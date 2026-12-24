@@ -225,17 +225,19 @@ static void scan_input_devices(int *io_kfd, int *io_tfd)
 static const char *stage_default_label(int st)
 {
     switch (st) {
-    case 0:  return "初始化基带";
-    case 1:  return "加载 WIFI 驱动";
-    default: return "启动服务";
+    case 0:  return "初始化系统环境";
+    case 1:  return "初始化基带";
+    case 2:  return "加载 Wi-Fi 7 驱动";
+    case 3:  return "启动核心网络服务";
+    default: return "正在进入桌面";
     }
 }
 
 static void read_boot_stage(int *out_stage, char *out_label, size_t label_sz)
 {
     static const char *const paths[] = {
-        "/tmp/.u60-boot-stage",
         "/proc/1/root/tmp/.u60-boot-stage",
+        "/tmp/.u60-boot-stage",
         NULL
     };
     for (int i = 0; paths[i]; i++) {
@@ -244,7 +246,7 @@ static void read_boot_stage(int *out_stage, char *out_label, size_t label_sz)
             continue;
         int st = atoi(buf);
         if (st < 0) st = 0;
-        if (st > 3) st = 3;
+        if (st > 4) st = 4;
         *out_stage = st;
         char *bar = strchr(buf, '|');
         if (bar && bar[1] != '\0')
@@ -919,20 +921,18 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    /* Pre-render initial frame into disp.fb BEFORE SETCRTC and mask backlight if CRTC was off
-     * so S03 power-on (ili9341_on 0x29 -> 20ms -> DMA) NEVER flashes uninitialized SRAM snow! */
+    /* Pre-render initial frame at full brightness (no black fade flash!) into disp.fb
+     * BEFORE SETCRTC so panel GRAM transitions directly from bootloader logo -> Mwrt! */
     if (charger_mode) {
         charger_hw_t init_hw;
         memset(&init_hw, 0, sizeof(init_hw));
         poll_charger_hw(&init_hw, read_cached_battery_pct());
         render_charger_frame(g, 0, &init_hw, 0.0f);
     } else {
-        render_bootsplash_frame(g, 0, 4.0f, stage_default_label(0), 1.0f);
+        render_bootsplash_frame(g, 400U, 4.0f, stage_default_label(0), 1.0f);
     }
     gfx_stage_fb(g, &disp);
 
-    if (!disp.was_active)
-        backlight_off();
     if (drm_disp_activate(&disp) != 0) {
         free(g);
         gfx_fonts_close();
@@ -941,7 +941,6 @@ int main(int argc, char **argv)
     }
     if (!disp.was_active) {
         drm_disp_dirty(&disp, 0, 0, disp.width - 1, disp.height - 1);
-        usleep(35000);
     }
     backlight_set(saved_pct);
 
@@ -1000,13 +999,15 @@ int main(int argc, char **argv)
             }
         }
 
-        float stage_floor = 6.0f, stage_ceil = 35.0f, creep_rate = 2.2f;
+        float stage_floor = 6.0f, stage_ceil = 24.0f, creep_rate = 2.6f;
         if (cur_stage == 1) {
-            stage_floor = 38.0f; stage_ceil = 75.0f; creep_rate = 3.2f;
+            stage_floor = 28.0f; stage_ceil = 52.0f; creep_rate = 2.8f;
         } else if (cur_stage == 2) {
-            stage_floor = 78.0f; stage_ceil = 97.0f; creep_rate = 3.8f;
-        } else if (cur_stage >= 3) {
-            stage_floor = 100.0f; stage_ceil = 100.0f; creep_rate = 12.0f;
+            stage_floor = 56.0f; stage_ceil = 76.0f; creep_rate = 2.8f;
+        } else if (cur_stage == 3) {
+            stage_floor = 79.0f; stage_ceil = 93.0f; creep_rate = 2.5f;
+        } else if (cur_stage >= 4) {
+            stage_floor = 95.0f; stage_ceil = 99.0f; creep_rate = 4.0f;
         }
 
         if (progress < stage_floor) {
@@ -1021,17 +1022,17 @@ int main(int argc, char **argv)
             lbl_fade = 0.25f + 0.75f * ((float)(now - stage_change_ms) / 200.0f);
         }
 
-        render_bootsplash_frame(g, (uint32_t)elapsed, progress, cur_label, lbl_fade);
+        render_bootsplash_frame(g, (uint32_t)elapsed + 400U, progress, cur_label, lbl_fade);
         gfx_present(g, &disp);
 
         if (g_handoff) {
             /* Zero-snow / zero-black handoff to u60-screen-ui:
-             * 1. Present crisp 100% completion frame
+             * 1. Present crisp 100% completion frame without resetting orbit phase
              * 2. Call DRM_IOCTL_DROP_MASTER while keeping disp.fd OPEN so drm_fb_release()
              *    does NOT disable QPIC CRTC or cut vdd_vreg/avdd_vreg power to panel GRAM!
              * 3. Wait until u60-screen-ui flips the active CRTC onto its own framebuffer
-             *    (/dev/.u60-screen-ready), then exit & free our old buffer invisibly! */
-            render_bootsplash_frame(g, (uint32_t)elapsed, 100.0f, "启动服务", 1.0f);
+             *    (up to 8.0s), then exit & free our old buffer invisibly! */
+            render_bootsplash_frame(g, (uint32_t)elapsed + 400U, 100.0f, cur_label, 1.0f);
             gfx_present(g, &disp);
             drm_disp_drop_master(&disp);
             FILE *dfp = fopen("/dev/.u60-bootsplash.dropped", "w");
@@ -1039,8 +1040,10 @@ int main(int argc, char **argv)
                 fputs("1\n", dfp);
                 fclose(dfp);
             }
-            for (int w = 0; w < 120 && !g_stop; w++) {
-                if (access("/dev/.u60-screen-ready", F_OK) == 0)
+            for (int w = 0; w < 320 && !g_stop; w++) {
+                if (access("/dev/.u60-screen-ready", F_OK) == 0 ||
+                    access("/proc/1/root/tmp/.u60-screen-ready", F_OK) == 0 ||
+                    access("/tmp/.u60-screen-ready", F_OK) == 0)
                     break;
                 usleep(25000);
             }

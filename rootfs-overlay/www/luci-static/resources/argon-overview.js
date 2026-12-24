@@ -421,7 +421,7 @@ const provider = {
 
 		return {
 			brand: 'mwrt',
-			modelLine: 'U60 Pro (MU5250) · ' + ((document.body && document.body.dataset.mwrtVersion) || '25.12.6'),
+			modelLine: 'U60 Pro (MU5250) · ' + ((document.body && document.body.dataset.mwrtVersion) || '25.12.7'),
 			ratLabel: '蜂窝 · ' + ratShort,
 			operator: m.operator_zh || m.operator || '5G 蜂窝网络',
 			bandDisplay: m.ca_bands || m.band || (m.registered ? ratShort : '未驻留'),

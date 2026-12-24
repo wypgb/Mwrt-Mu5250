@@ -813,8 +813,8 @@
 			regulator-min-microvolt = <1200000>;
 			regulator-max-microvolt = <1200000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
 			regulator-boot-on;
-			regulator-always-on;
 		};
 
 		vreg_l2b_1p128: ldo2 {
@@ -836,8 +836,8 @@
 			regulator-min-microvolt = <864000>;
 			regulator-max-microvolt = <912000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
 			regulator-boot-on;
-			regulator-always-on;
 		};
 
 		vreg_l5b_1p776: ldo5 {
@@ -845,8 +845,8 @@
 			regulator-min-microvolt = <1770000>;
 			regulator-max-microvolt = <1800000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
 			regulator-boot-on;
-			regulator-always-on;
 		};
 
 		vreg_l6b_1p8: ldo6 {
@@ -884,8 +884,8 @@
 			regulator-min-microvolt = <3008000>;
 			regulator-max-microvolt = <3088000>;
 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+			regulator-allow-set-load;
 			regulator-boot-on;
-			regulator-always-on;
 		};
 
 		vreg_l11b_1p8: ldo11 {
@@ -1165,6 +1165,9 @@
 &sdhc {
 	vmmc-supply = <&vreg_emmc_vdd>;
 	vqmmc-supply = <&vreg_l6b_1p8>;
+	clocks = <&gcc GCC_SDCC1_AHB_CLK>,
+		 <&gcc GCC_SDCC1_APPS_CLK>,
+		 <&rpmhcc RPMH_CXO_CLK>;
 	bus-width = <8>;
 	non-removable;
 	no-sd;
@@ -1291,6 +1294,18 @@
 /* Step 3: SDX75 PCIe RC0 (0x01bf0000), QMP Gen4x2 PHY (0x01bf7000), and WCN7850 Wi-Fi 7 */
 &intc {
 	#address-cells = <0>;
+};
+
+/*
+ * Stock FDT drv@2 channel@0 sets CONTROL_TCS = 1 (<ACTIVE 3, SLEEP 2, WAKE 2, CONTROL 1>).
+ * Upstream sdx75.dtsi left CONTROL_TCS = 0, which skipped rpmh_rsc_write_next_wakeup()
+ * so RSC_DRV_CTL_TCS_DATA_HI/LO remained 0x0 (VALID=0) and blocked cluster/AOSS wake & solver!
+ */
+&apps_rsc {
+	qcom,tcs-config = <ACTIVE_TCS    3>,
+			  <SLEEP_TCS     2>,
+			  <WAKE_TCS      2>,
+			  <CONTROL_TCS   1>;
 };
 
 &gcc {
@@ -1499,6 +1514,14 @@
 		#thermal-sensor-cells = <1>;
 	};
 
+	/* SDX75 System-Level Cache Controller (LLCC v4.1, 1 bank @ 0x19200000) */
+	system-cache-controller@19200000 {
+		compatible = "qcom,sdx75-llcc";
+		reg = <0x0 0x19200000 0x0 0x200000>;
+		reg-names = "llcc0_base";
+		interrupts = <GIC_SPI 399 IRQ_TYPE_LEVEL_HIGH>;
+	};
+
 	/* IPA WDI3 WLAN SMMU Context Bank (SIDs 0x421/0x423/0x424 -> Stock ipa_wlan_group) */
 	ipa_wlan_smmu: ipa-wlan-smmu {
 		compatible = "qcom,sdx75-ipa-wlan-smmu";
@@ -1507,6 +1530,22 @@
 			 <&apps_smmu 0x423 0x0>,
 			 <&apps_smmu 0x424 0x0>;
 		status = "okay";
+	};
+
+	/*
+	 * Hold RPMH_CXO_CLK_A (bi_tcxo_ao: ACTIVE + WAKE = 0x3, SLEEP = 0x0) permanently
+	 * so full s2idle CXO collapse (cxsd/aosd/ddr) never drops ACTIVE_TCS xo.lvl while
+	 * CPUs are running and always programs WAKE_TCS xo.lvl = 0x3 for PDC wakeup.
+	 * Optional runtime floor votes (xo / llc-ret) are exposed via sleep_floor sysfs.
+	 */
+	u60-sleep-floor {
+		compatible = "qcom,sdx75-u60-sleep-floor";
+		clocks = <&rpmhcc RPMH_CXO_CLK_A>,
+			 <&rpmhcc RPMH_CXO_CLK>;
+		clock-names = "xo_ao", "xo";
+		interconnects = <&gem_noc MASTER_APPSS_PROC QCOM_ICC_TAG_ALWAYS
+				 &mc_virt SLAVE_EBI1 QCOM_ICC_TAG_ALWAYS>;
+		interconnect-names = "llc-ret";
 	};
 };
 

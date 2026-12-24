@@ -330,6 +330,24 @@
  obj-$(CONFIG_TOUCHSCREEN_ZINITIX)	+= zinitix.o
  obj-$(CONFIG_TOUCHSCREEN_HIMAX_HX83112B)	+= himax_hx83112b.o
 +obj-y += sitronix_mu5250_ts.o
+--- a/drivers/interconnect/qcom/sdx75.c
++++ b/drivers/interconnect/qcom/sdx75.c
+@@ -790,6 +790,7 @@
+
+ static struct qcom_icc_bcm bcm_sh1 = {
+ 	.name = "SH1",
++	.keepalive = true,
+ 	.num_nodes = 10,
+ 	.nodes = { &alm_sys_tcu, &chm_apps,
+ 		   &qnm_gemnoc_cfg, &qnm_mdsp,
+@@ -807,6 +808,7 @@
+
+ static struct qcom_icc_bcm bcm_sn1 = {
+ 	.name = "SN1",
++	.keepalive = true,
+ 	.num_nodes = 21,
+ 	.nodes = { &xm_pcie3_0, &xm_pcie3_1,
+ 		   &xm_pcie3_2, &qhm_audio,
 --- a/drivers/iommu/dma-iommu.c
 +++ b/drivers/iommu/dma-iommu.c
 @@ -547,6 +547,9 @@
@@ -4292,14 +4310,13 @@
  	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
  
  	set_bit(ATH12K_PCI_FLAG_INIT_DONE, &ab_pci->flags);
--
--	if (test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags))
 +	if (ab_pci->pci_ops && ab_pci->pci_ops->wakeup &&
 +	    ab_pci->mhi_ctrl && ab_pci->mhi_ctrl->mhi_dev &&
 +	    !test_bit(ATH12K_PCI_FLAG_MHI_PINNED, &ab_pci->flags) &&
 +	    !mhi_device_get_sync(ab_pci->mhi_ctrl->mhi_dev))
 +		set_bit(ATH12K_PCI_FLAG_MHI_PINNED, &ab_pci->flags);
-+
+ 
+-	if (test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags))
 +	/* U60_WDI3_PREVENT_PCIE_L1 */
 +	if (test_bit(ATH12K_PCI_FLAG_MULTI_MSI_VECTORS, &ab_pci->flags) &&
 +	    ab->hw_rev != ATH12K_HW_WCN7850_HW20)
@@ -4351,7 +4368,28 @@
  	.stop = ath12k_pci_stop,
  	.read32 = ath12k_pci_read32,
  	.write32 = ath12k_pci_write32,
-@@ -1789,13 +1843,20 @@
+@@ -1732,7 +1786,7 @@
+ 	ath12k_core_free(ab);
+ }
+ 
+-static void ath12k_pci_hw_group_power_down(struct ath12k_hw_group *ag)
++static void __maybe_unused ath12k_pci_hw_group_power_down(struct ath12k_hw_group *ag)
+ {
+ 	struct ath12k_base *ab;
+ 	int i;
+@@ -1758,8 +1812,10 @@
+ 	struct ath12k_base *ab = pci_get_drvdata(pdev);
+ 	struct ath12k_pci *ab_pci = ath12k_pci_priv(ab);
+ 
++	/* U60_FAST_ATH12K_SHUTDOWN */
+ 	ath12k_pci_set_irq_affinity_hint(ab_pci, NULL);
+-	ath12k_pci_hw_group_power_down(ab->ag);
++	pci_clear_master(pdev);
++	ath12k_pci_msi_disable(ab_pci);
+ }
+ 
+ static __maybe_unused int ath12k_pci_pm_suspend(struct device *dev)
+@@ -1789,13 +1845,20 @@
  static __maybe_unused int ath12k_pci_pm_suspend_late(struct device *dev)
  {
  	struct ath12k_base *ab = dev_get_drvdata(dev);
@@ -5245,6 +5283,98 @@
  obj-$(CONFIG_QCOM_UBWC_CONFIG) += ubwc_config.o
 +obj-y += mu5250_glink_pkt.o
 +obj-y += mu5250_audio_bridge.o
+--- a/drivers/soc/qcom/llcc-qcom.c
++++ b/drivers/soc/qcom/llcc-qcom.c
+@@ -3145,6 +3145,51 @@
+ 	},
+ };
+ 
++static const struct llcc_slice_config sdx75_data[] = {
++	{
++		.usecase_id = LLCC_MDMHPGRW,
++		.slice_id = 25,
++		.max_cap = 128,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xc,
++		.cache_mode = 0,
++	}, {
++		.usecase_id = LLCC_MODHW,
++		.slice_id = 26,
++		.max_cap = 128,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xc,
++		.cache_mode = 0,
++	}, {
++		.usecase_id = LLCC_MODPE,
++		.slice_id = 29,
++		.max_cap = 64,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0xc,
++		.cache_mode = 0,
++	}, {
++		.usecase_id = LLCC_APTCM,
++		.slice_id = 30,
++		.max_cap = 64,
++		.priority = 3,
++		.fixed_size = true,
++		.res_ways = 0x1,
++		.cache_mode = 1,
++		.dis_cap_alloc = true,
++	}, {
++		.usecase_id = LLCC_MDMCLAD2,
++		.slice_id = 20,
++		.max_cap = 128,
++		.priority = 1,
++		.fixed_size = true,
++		.bonus_ways = 0x3,
++		.cache_mode = 0,
++	},
++};
++
+ static const struct llcc_slice_config sm8550_data[] =  {
+ 	{
+ 		.usecase_id = LLCC_CPUSS,
+@@ -4589,6 +4634,17 @@
+ 	},
+ };
+ 
++static const struct qcom_llcc_config sdx75_cfg[] = {
++	{
++		.sct_data	= sdx75_data,
++		.size		= ARRAY_SIZE(sdx75_data),
++		.reg_offset	= llcc_v2_1_reg_offset,
++		.edac_reg_offset = &llcc_v2_1_edac_reg_offset,
++		.no_broadcast_register = true,
++		.no_edac	= true,
++	},
++};
++
+ static const struct qcom_llcc_config shikra_cfg[] = {
+ 	{
+ 		.sct_data	= shikra_data,
+@@ -4776,6 +4832,11 @@
+ 	.num_config	= ARRAY_SIZE(sdm845_cfg),
+ };
+ 
++static const struct qcom_sct_config sdx75_cfgs = {
++	.llcc_config	= sdx75_cfg,
++	.num_config	= ARRAY_SIZE(sdx75_cfg),
++};
++
+ static const struct qcom_sct_config shikra_cfgs = {
+ 	.llcc_config	= shikra_cfg,
+ 	.num_config	= ARRAY_SIZE(shikra_cfg),
+@@ -5661,6 +5722,7 @@
+ 	{ .compatible = "qcom,sc8280xp-llcc", .data = &sc8280xp_cfgs },
+ 	{ .compatible = "qcom,sdm670-llcc", .data = &sdm670_cfgs },
+ 	{ .compatible = "qcom,sdm845-llcc", .data = &sdm845_cfgs },
++	{ .compatible = "qcom,sdx75-llcc", .data = &sdx75_cfgs },
+ 	{ .compatible = "qcom,shikra-llcc", .data = &shikra_cfgs },
+ 	{ .compatible = "qcom,sm6350-llcc", .data = &sm6350_cfgs },
+ 	{ .compatible = "qcom,sm7150-llcc", .data = &sm7150_cfgs },
 --- a/drivers/soc/qcom/pmic_glink.c
 +++ b/drivers/soc/qcom/pmic_glink.c
 @@ -254,7 +254,9 @@
@@ -5314,20 +5444,39 @@
  	case DWC3_GCTL_PRTCAP_HOST:
 --- a/drivers/usb/dwc3/dwc3-qcom.c
 +++ b/drivers/usb/dwc3/dwc3-qcom.c
-@@ -113,6 +113,20 @@
+@@ -113,6 +113,39 @@
  	readl(base + offset);
  }
  
 +static struct dwc3_qcom *g_u60_dwc3_qcom;
++static enum usb_role g_u60_ucsi_usb_role = USB_ROLE_NONE;
++static bool g_u60_ucsi_ready;
++
++bool mu5250_usb_sink_vbus_present(void);
++bool mu5250_usb_powerbank_active(void);
++void dwc3_qcom_u60_notify_vbus(bool vbus_sink);
++void dwc3_qcom_u60_set_ucsi_role(enum usb_role u_role, bool sync);
 +
 +bool __weak mu5250_usb_sink_vbus_present(void)
 +{
 +	return true;
 +}
 +
++bool __weak mu5250_usb_powerbank_active(void)
++{
++	return false;
++}
++
 +static bool dwc3_qcom_u60_want_vbus(struct dwc3_qcom *qcom, enum usb_role role)
 +{
 +	if (role == USB_ROLE_HOST)
++		return false;
++	if (mu5250_usb_powerbank_active())
++		return false;
++	if (READ_ONCE(g_u60_ucsi_usb_role) == USB_ROLE_DEVICE)
++		return true;
++	if (READ_ONCE(g_u60_ucsi_ready) &&
++	    READ_ONCE(g_u60_ucsi_usb_role) == USB_ROLE_HOST)
 +		return false;
 +	return mu5250_usb_sink_vbus_present();
 +}
@@ -5335,12 +5484,12 @@
  static void dwc3_qcom_vbus_override_enable(struct dwc3_qcom *qcom, bool enable)
  {
  	if (enable) {
-@@ -128,6 +142,28 @@
+@@ -128,6 +161,42 @@
  	}
  }
  
-+/* U60_DWC3_QCOM_VBUS_HOOK_V2 */
-+void dwc3_qcom_u60_notify_vbus(bool vbus_sink)
++/* U60_DWC3_QCOM_VBUS_HOOK_V3 */
++static void dwc3_qcom_u60_sync_vbus(void)
 +{
 +	struct dwc3_qcom *qcom = READ_ONCE(g_u60_dwc3_qcom);
 +	bool want;
@@ -5351,20 +5500,34 @@
 +	if (pm_runtime_resume_and_get(qcom->dev) < 0)
 +		return;
 +
-+	want = (qcom->current_role != USB_ROLE_HOST) && vbus_sink &&
-+	       mu5250_usb_sink_vbus_present();
++	want = dwc3_qcom_u60_want_vbus(qcom, qcom->current_role);
 +	if (!READ_ONCE(qcom->is_suspended) && !READ_ONCE(qcom->pm_suspended))
 +		dwc3_qcom_vbus_override_enable(qcom, want);
 +
 +	pm_runtime_mark_last_busy(qcom->dev);
 +	pm_runtime_put_sync(qcom->dev);
 +}
++
++void dwc3_qcom_u60_notify_vbus(bool vbus_sink)
++{
++	(void)vbus_sink;
++	dwc3_qcom_u60_sync_vbus();
++}
 +EXPORT_SYMBOL_GPL(dwc3_qcom_u60_notify_vbus);
++
++void dwc3_qcom_u60_set_ucsi_role(enum usb_role u_role, bool sync)
++{
++	WRITE_ONCE(g_u60_ucsi_usb_role, u_role);
++	WRITE_ONCE(g_u60_ucsi_ready, true);
++	if (sync)
++		dwc3_qcom_u60_sync_vbus();
++}
++EXPORT_SYMBOL_GPL(dwc3_qcom_u60_set_ucsi_role);
 +
  static int dwc3_qcom_interconnect_enable(struct dwc3_qcom *qcom)
  {
  	int ret;
-@@ -343,10 +379,13 @@
+@@ -343,10 +412,13 @@
  	if (qcom->is_suspended)
  		return 0;
  
@@ -5382,7 +5545,7 @@
  	}
  	clk_bulk_disable_unprepare(qcom->num_clocks, qcom->clks);
  
-@@ -384,6 +423,10 @@
+@@ -384,6 +456,10 @@
  	if (ret < 0)
  		return ret;
  
@@ -5393,7 +5556,7 @@
  	ret = dwc3_qcom_interconnect_enable(qcom);
  	if (ret)
  		dev_warn(qcom->dev, "failed to enable interconnect: %d\n", ret);
-@@ -570,10 +613,9 @@
+@@ -570,10 +646,9 @@
  		return;
  	}
  
@@ -5407,7 +5570,7 @@
  
  	pm_runtime_mark_last_busy(qcom->dev);
  	pm_runtime_put_sync(qcom->dev);
-@@ -589,16 +631,11 @@
+@@ -589,16 +664,11 @@
  {
  	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
  
@@ -5426,7 +5589,7 @@
  	pm_runtime_mark_last_busy(qcom->dev);
  }
  
-@@ -691,11 +728,14 @@
+@@ -691,11 +761,14 @@
  		qcom->current_role = USB_ROLE_DEVICE;
  		dwc3_qcom_vbus_override_enable(qcom, true);
  	} else {
@@ -5443,7 +5606,7 @@
  	}
  
  	qcom->dwc.glue_ops = &dwc3_qcom_glue_ops;
-@@ -719,6 +759,8 @@
+@@ -719,6 +792,8 @@
  	device_init_wakeup(&pdev->dev, wakeup_source);
  
  	qcom->is_suspended = false;
@@ -5452,7 +5615,7 @@
  
  	return 0;
  
-@@ -735,6 +777,9 @@
+@@ -735,6 +810,9 @@
  	struct dwc3 *dwc = platform_get_drvdata(pdev);
  	struct dwc3_qcom *qcom = to_dwc3_qcom(dwc);
  
@@ -5462,7 +5625,7 @@
  	if (pm_runtime_resume_and_get(qcom->dev) < 0)
  		return;
  
-@@ -752,6 +797,12 @@
+@@ -752,6 +830,12 @@
  	bool wakeup = device_may_wakeup(dev);
  	int ret;
  
@@ -5475,6 +5638,51 @@
  	ret = dwc3_pm_suspend(&qcom->dwc);
  	if (ret)
  		return ret;
+--- a/drivers/usb/typec/ucsi/ucsi.c
++++ b/drivers/usb/typec/ucsi/ucsi.c
+@@ -37,6 +37,12 @@
+  */
+ #define UCSI_SWAP_TIMEOUT_MS	5000
+ 
++/* U60_UCSI_DWC3_ROLE_PROTO */
++void dwc3_qcom_u60_set_ucsi_role(enum usb_role u_role, bool sync);
++void __weak dwc3_qcom_u60_set_ucsi_role(enum usb_role u_role, bool sync)
++{
++}
++
+ void ucsi_notify_common(struct ucsi *ucsi, u32 cci)
+ {
+ 	/* Ignore bogus data in CCI if busy indicator is set. */
+@@ -1373,10 +1379,13 @@
+ 		UCSI_CONSTAT(con, PARTNER_FLAG_USB4_GEN4)))))
+ 		u_role = USB_ROLE_NONE;
+ 
++	/* U60_UCSI_PARTNER_DWC3_VBUS */
++	dwc3_qcom_u60_set_ucsi_role(u_role, false);
+ 	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
+ 	if (ret)
+ 		dev_err(con->ucsi->dev, "con:%d: failed to set usb role:%d\n",
+ 			con->num, u_role);
++	dwc3_qcom_u60_set_ucsi_role(u_role, true);
+ }
+ 
+ static int ucsi_check_connection(struct ucsi_connector *con)
+@@ -1967,12 +1976,15 @@
+ 	if (!(UCSI_CONSTAT(con, PARTNER_FLAG_USB)))
+ 		u_role = USB_ROLE_NONE;
+ 
++	/* U60_UCSI_INIT_DWC3_VBUS */
++	dwc3_qcom_u60_set_ucsi_role(u_role, false);
+ 	ret = usb_role_switch_set_role(con->usb_role_sw, u_role);
+ 	if (ret) {
+ 		dev_err(ucsi->dev, "con:%d: failed to set usb role:%d\n",
+ 			con->num, u_role);
+ 		ret = 0;
+ 	}
++	dwc3_qcom_u60_set_ucsi_role(u_role, true);
+ 
+ 	if (con->partner && UCSI_CONSTAT(con, PWR_OPMODE) == UCSI_CONSTAT_PWR_OPMODE_PD) {
+ 		ucsi_register_device_pdos(con);
 --- a/drivers/usb/typec/ucsi/ucsi_glink.c
 +++ b/drivers/usb/typec/ucsi/ucsi_glink.c
 @@ -7,6 +7,7 @@
@@ -5748,7 +5956,7 @@
  	skb_queue_purge(&node->rx_queue);
  
  	/* Free tx flow counters */
-@@ -555,9 +558,31 @@
+@@ -555,9 +558,35 @@
  		if (!ipc)
  			goto err;
  
@@ -5761,15 +5969,19 @@
 +
 +			if (node->nid != 7 && cb->type == QRTR_TYPE_DATA &&
 +			    cb->dst_port != QRTR_PORT_CTRL) {
-+				do_qrtr_wake = true;
 +				if (skb->len >= 5 && skb->data[0] == 0x04) {
 +					u16 qmi_msg = (u16)skb->data[3] |
 +						      ((u16)skb->data[4] << 8);
 +
-+					if (qmi_msg == 0x0002 || qmi_msg == 0x0024 ||
-+					    qmi_msg == 0x004d || qmi_msg == 0x0051 ||
-+					    qmi_msg == 0x0066)
-+						do_qrtr_wake = false;
++					/* Only wake APSS on actionable QMI indications (SMS, WDS link, Voice, SIM) */
++					if (qmi_msg == 0x0001 || qmi_msg == 0x0022 ||
++					    qmi_msg == 0x002e || qmi_msg == 0x002f ||
++					    qmi_msg == 0x0030 || qmi_msg == 0x0031 ||
++					    qmi_msg == 0x0032 || qmi_msg == 0x0043 ||
++					    qmi_msg == 0x008c)
++						do_qrtr_wake = true;
++				} else {
++					do_qrtr_wake = true;
 +				}
 +			}
 +
@@ -5779,11 +5991,11 @@
 +			}
 +
 +			if (do_qrtr_wake)
-+				pm_wakeup_ws_event(node->ws, 400, true);
++				pm_wakeup_ws_event(node->ws, 250, true);
  		}
  
  		qrtr_port_put(ipc);
-@@ -710,6 +735,7 @@
+@@ -710,6 +739,7 @@
  	list_add(&node->item, &qrtr_all_nodes);
  	mutex_unlock(&qrtr_node_lock);
  	ep->node = node;
@@ -5854,3 +6066,16 @@
  		ath12k_dp_link_peer_rhash_delete(dp, peer);
  
  	spin_unlock_bh(&dp->dp_lock);
+--- a/drivers/iommu/arm/arm-smmu/arm-smmu.c
++++ b/drivers/iommu/arm/arm-smmu/arm-smmu.c
+@@ -2257,6 +2257,10 @@
+ static void arm_smmu_device_shutdown(struct platform_device *pdev)
+ {
+ 	struct arm_smmu_device *smmu = platform_get_drvdata(pdev);
++
++	/* U60_QCOM_SMMU500_SAFE_SHUTDOWN */
++	if (of_device_is_compatible(smmu->dev->of_node, "qcom,smmu-500"))
++		return;
+ 
+ 	if (!bitmap_empty(smmu->context_map, ARM_SMMU_MAX_CBS))
+ 		dev_notice(&pdev->dev, "disabling translation\n");

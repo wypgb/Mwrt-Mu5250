@@ -79,6 +79,8 @@ sync_mainline_flowtable() {
 			nft replace rule inet fw4 forward handle "$_hdl" meta l4proto \{ tcp, udp \} th dport != 53 th sport != 53 ct packets \>= 4 flow add @ft comment '"!u60: Direct WDI3 HW offload (IPAv5.5+WDI3)"' 2>/dev/null || :
 		fi
 	fi
+	mkdir -p /tmp/run 2>/dev/null || :
+	: > /tmp/run/u60-ipa-ft.synced
 }
 
 print_mainline_status() {
@@ -86,7 +88,9 @@ print_mainline_status() {
 	_err="${2:-}"
 	_en="true"
 	[ -f "$DISABLED_FLAG" ] && _en="false"
-	[ "$_en" = "true" ] && sync_mainline_flowtable
+	if [ "$_en" = "true" ] && [ ! -f /tmp/run/u60-ipa-ft.synced ]; then
+		sync_mainline_flowtable
+	fi
 	_fo="$(uci -q get firewall.@defaults[0].flow_offloading 2>/dev/null || echo 0)"
 	_act="false"
 	[ "$_en" = "true" ] && [ "$_fo" = "1" ] && _act="true"
@@ -100,29 +104,54 @@ print_mainline_status() {
 	case "$_off_cnt" in ''|*[!0-9]*) _off_cnt=0 ;; esac
 	_cfg="0"
 	[ "$_act" = "true" ] && _cfg="IPAv6.0-DDRNAT+WDI3_V2+HW-FT(${_off_cnt})"
-	_krel="$(uname -r 2>/dev/null || echo 7.3.9-u60pro)"
+	_krel="$(cat /proc/sys/kernel/osrelease 2>/dev/null || echo 7.3.9-u60pro)"
 
-	_wdi3_rx="$(awk '/^hw_fnr_dl_v4_offload:/{dl4=$3} /^hw_fnr_dl_v6_offload:/{dl6=$3} END{sub(/bytes=/,"",dl4); sub(/bytes=/,"",dl6); print (dl4+0)+(dl6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
-	_wdi3_tx="$(awk '/^hw_fnr_ul_v4_offload:/{ul4=$3} /^hw_fnr_ul_v6_offload:/{ul6=$3} END{sub(/bytes=/,"",ul4); sub(/bytes=/,"",ul6); print (ul4+0)+(ul6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
-	_wdi3_rx_pkts="$(awk '/^hw_fnr_dl_v4_offload:/{dl4=$2} /^hw_fnr_dl_v6_offload:/{dl6=$2} END{sub(/pkts=/,"",dl4); sub(/pkts=/,"",dl6); print (dl4+0)+(dl6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
-	_wdi3_tx_pkts="$(awk '/^hw_fnr_ul_v4_offload:/{ul4=$2} /^hw_fnr_ul_v6_offload:/{ul6=$2} END{sub(/pkts=/,"",ul4); sub(/pkts=/,"",ul6); print (ul4+0)+(ul6+0)}' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo 0)"
+	_wan_if="rmnet_data0"
+	if [ -f /tmp/run/u60-5g.env ]; then
+		_wf="$(sed -n 's/^WAN_IFACE=//p' /tmp/run/u60-5g.env 2>/dev/null | head -n 1)"
+		[ -n "$_wf" ] && _wan_if="$_wf"
+	fi
+
 	_ipa_rx="$(cat /sys/class/net/rmnet_ipa0/statistics/rx_bytes 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/rx_bytes 2>/dev/null || echo 0)"
 	_ipa_tx="$(cat /sys/class/net/rmnet_ipa0/statistics/tx_bytes 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/tx_bytes 2>/dev/null || echo 0)"
 	_ipa_rx_pkts="$(cat /sys/class/net/rmnet_ipa0/statistics/rx_packets 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/rx_packets 2>/dev/null || echo 0)"
 	_ipa_tx_pkts="$(cat /sys/class/net/rmnet_ipa0/statistics/tx_packets 2>/dev/null || cat /sys/class/net/rmnet_data0/statistics/tx_packets 2>/dev/null || echo 0)"
-	_hw_rx="$(awk -v a="${_ipa_rx:-0}" -v b="${_wdi3_rx:-0}" 'BEGIN{printf "%.0f", a+b}')"
-	_hw_tx="$(awk -v a="${_ipa_tx:-0}" -v b="${_wdi3_tx:-0}" 'BEGIN{printf "%.0f", a+b}')"
-	_hw_rx_pkts="$(awk -v a="${_ipa_rx_pkts:-0}" -v b="${_wdi3_rx_pkts:-0}" 'BEGIN{printf "%.0f", a+b}')"
-	_hw_tx_pkts="$(awk -v a="${_ipa_tx_pkts:-0}" -v b="${_wdi3_tx_pkts:-0}" 'BEGIN{printf "%.0f", a+b}')"
+
+	set -- $(awk \
+		-v irx="${_ipa_rx:-0}" -v itx="${_ipa_tx:-0}" \
+		-v irp="${_ipa_rx_pkts:-0}" -v itp="${_ipa_tx_pkts:-0}" '
+		/^hw_fnr_dl_v[46]_offload:/ {
+			p=$2; b=$3; sub(/^pkts=/,"",p); sub(/^bytes=/,"",b);
+			dlp += p+0; dlb += b+0;
+		}
+		/^hw_fnr_ul_v[46]_offload:/ {
+			p=$2; b=$3; sub(/^pkts=/,"",p); sub(/^bytes=/,"",b);
+			ulp += p+0; ulb += b+0;
+		}
+		/^active_(bi_v4_conns|ul_v4_flows):/ { f4 += $2+0; }
+		/^active_(bi_v6_conns|ul_v6_flows):/ { f6 += $2+0; }
+		END {
+			printf "%.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f\n", irx+dlb, itx+ulb, irp+dlp, itp+ulp, dlb+0, ulb+0, f4+f6, f4+0, f6+0;
+		}
+	' /sys/kernel/debug/ipa_wdi3_stats 2>/dev/null || echo "${_ipa_rx:-0} ${_ipa_tx:-0} ${_ipa_rx_pkts:-0} ${_ipa_tx_pkts:-0} 0 0 0 0 0")
+	_hw_rx="${1:-0}"; _hw_tx="${2:-0}"; _hw_rx_pkts="${3:-0}"; _hw_tx_pkts="${4:-0}"
+	_wdi3_rx="${5:-0}"; _wdi3_tx="${6:-0}"
+	_f4_cnt="${8:-0}"; _f6_cnt="${9:-0}"
+	if [ "${7:-0}" -gt "${_off_cnt:-0}" ] 2>/dev/null; then
+		_off_cnt="${7:-0}"
+		[ "$_act" = "true" ] && _cfg="IPAv6.0-DDRNAT+WDI3_V2+HW-FT(${_off_cnt})"
+	fi
 
 	if [ -n "$_err" ]; then
-		printf '{"ok":%s,"error":"%s","supported":true,"enabled":%s,"active":%s,"kernel_native":true,"ipacm_running":false,"ipacm_pid":0,"wdi3_active":%s,"wdi3_config":"%s","ini_gipaconfig":"%s","pkt_threshold":4,"offload_flows":%s,"wan_iface":"rmnet_data0","hw_rx_bytes":%s,"hw_tx_bytes":%s,"hw_rx_pkts":%s,"hw_tx_pkts":%s,"wdi3_rx_bytes":%s,"wdi3_tx_bytes":%s,"kernel":"%s"}\n' \
-			"$_ok" "$(json_escape "$_err")" "$_en" "$_act" "$_act" "$_cfg" "$_cfg" "$_off_cnt" \
+		printf '{"ok":%s,"error":"%s","supported":true,"enabled":%s,"active":%s,"kernel_native":true,"ipacm_running":false,"ipacm_pid":0,"wdi3_active":%s,"wdi3_config":"%s","ini_gipaconfig":"%s","pkt_threshold":4,"offload_flows":%s,"offload_v4_flows":%s,"offload_v6_flows":%s,"wan_iface":"%s","hw_rx_bytes":%s,"hw_tx_bytes":%s,"hw_rx_pkts":%s,"hw_tx_pkts":%s,"wdi3_rx_bytes":%s,"wdi3_tx_bytes":%s,"kernel":"%s"}\n' \
+			"$_ok" "$(json_escape "$_err")" "$_en" "$_act" "$_act" "$_cfg" "$_cfg" "$_off_cnt" "${_f4_cnt:-0}" "${_f6_cnt:-0}" \
+			"$(json_escape "$_wan_if")" \
 			"${_hw_rx:-0}" "${_hw_tx:-0}" "${_hw_rx_pkts:-0}" "${_hw_tx_pkts:-0}" \
 			"${_wdi3_rx:-0}" "${_wdi3_tx:-0}" "$(json_escape "$_krel")"
 	else
-		printf '{"ok":%s,"supported":true,"enabled":%s,"active":%s,"kernel_native":true,"ipacm_running":false,"ipacm_pid":0,"wdi3_active":%s,"wdi3_config":"%s","ini_gipaconfig":"%s","pkt_threshold":4,"offload_flows":%s,"wan_iface":"rmnet_data0","hw_rx_bytes":%s,"hw_tx_bytes":%s,"hw_rx_pkts":%s,"hw_tx_pkts":%s,"wdi3_rx_bytes":%s,"wdi3_tx_bytes":%s,"kernel":"%s"}\n' \
-			"$_ok" "$_en" "$_act" "$_act" "$_cfg" "$_cfg" "$_off_cnt" \
+		printf '{"ok":%s,"supported":true,"enabled":%s,"active":%s,"kernel_native":true,"ipacm_running":false,"ipacm_pid":0,"wdi3_active":%s,"wdi3_config":"%s","ini_gipaconfig":"%s","pkt_threshold":4,"offload_flows":%s,"offload_v4_flows":%s,"offload_v6_flows":%s,"wan_iface":"%s","hw_rx_bytes":%s,"hw_tx_bytes":%s,"hw_rx_pkts":%s,"hw_tx_pkts":%s,"wdi3_rx_bytes":%s,"wdi3_tx_bytes":%s,"kernel":"%s"}\n' \
+			"$_ok" "$_en" "$_act" "$_act" "$_cfg" "$_cfg" "$_off_cnt" "${_f4_cnt:-0}" "${_f6_cnt:-0}" \
+			"$(json_escape "$_wan_if")" \
 			"${_hw_rx:-0}" "${_hw_tx:-0}" "${_hw_rx_pkts:-0}" "${_hw_tx_pkts:-0}" \
 			"${_wdi3_rx:-0}" "${_wdi3_tx:-0}" "$(json_escape "$_krel")"
 	fi
@@ -157,6 +186,7 @@ if is_mainline_ipa; then
 			flock -w 30 9 || { print_mainline_status false "另一个加速切换任务正在执行中"; exit 1; }
 			mkdir -p "$STATE_DIR" 2>/dev/null || :
 			echo 1 > "$DISABLED_FLAG" 2>/dev/null || :
+			rm -f /tmp/run/u60-ipa-ft.synced 2>/dev/null || :
 			uci -q set firewall.@defaults[0].flow_offloading='0'
 			uci -q set firewall.@defaults[0].flow_offloading_hw='0'
 			uci -q commit firewall 2>/dev/null || :

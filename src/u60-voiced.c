@@ -2,7 +2,7 @@
 /*
  * u60-voiced.c - Native Snapdragon X75 (SDXPINN) VoNR/VoLTE/CS Voice Call Daemon,
  *                AudioReach QAHW DSP PCM Bridge, Standard SIP/RTP Registrar & UAS/UAC,
- *                and HTTPS/WSS Browser WebAudio Gateway for U60 Pro (OpenWrt 25.12.6)
+ *                and HTTPS/WSS Browser WebAudio Gateway for U60 Pro (OpenWrt 25.12.7)
  *
  * Daemon runtime (loads stock AudioReach libqahw.so):
  *   /proc/1/root/lib/ld-musl-aarch64.so.1 --library-path /proc/1/root/usr/lib:/proc/1/root/lib /usr/libexec/u60-voiced
